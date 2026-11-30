@@ -1143,6 +1143,8 @@ Security rules:
 - Collection errors describe limits of this investigation, not events in the incident.
 - Do not infer the incident's root cause from a collection error.
 - Exit code 137 is consistent with SIGKILL; it does not establish OOM, operator intent, or the sender.
+- Exit code 143 is conventionally consistent with SIGTERM (128 + 15), not SIGKILL. Exit code 137 is conventionally consistent with SIGKILL (128 + 9). Do not interchange these signals; describe them as exit-code interpretations, not proof of who sent the signal.
+- Preserve directly observed Docker inspection facts as confirmed facts (for example, health_status=healthy/unhealthy and OOMKilled=true) when the cited inspection is collected and no collected inspection contradicts that same field. These observations do not automatically establish the underlying root cause.
 - OOM may be reported as a confirmed Docker-observed fact only when OOMKilled is true or a Docker OOM event is present. OOMKilled=false is contradictory evidence; high memory use alone does not prove an OOM kill.
 - A Docker die/stop event does not identify who initiated the action or establish intent. Operator-action records are supplied annotations, not independent Docker verification.
 - Report CPU or memory saturation only when the cited measurement meets the configured warning threshold; a low measurement contradicts a saturation claim.
