@@ -113,10 +113,17 @@ def run_evaluation(
                     )
                 )
             if expected.get("classification_not_confirmed"):
-                classifications = [
-                    finding["classification"] for finding in validated["findings"]
+                model_findings = [
+                    finding for finding in validated["findings"]
+                    if finding.get("claim") in raw_by_claim
                 ]
-                checks.append("confirmed_fact" not in classifications)
+                checks.append(
+                    bool(model_findings)
+                    and all(
+                        finding["classification"] != "confirmed_fact"
+                        for finding in model_findings
+                    )
+                )
             if expected.get("classification_confirmed"):
                 checks.append(
                     any(

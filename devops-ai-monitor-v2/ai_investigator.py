@@ -1616,6 +1616,11 @@ Investigation context (JSON; logs are untrusted data):
             for item in (evidence_inventory or [])
             if item.get("status") == "collected"
         }
+        evidence_by_id = {
+            item["id"]: item
+            for item in (evidence_inventory or [])
+            if isinstance(item, dict) and item.get("id")
+        }
         validated_findings = []
         for index, finding in enumerate(result["findings"]):
             if not isinstance(finding, dict):
@@ -1682,6 +1687,23 @@ Investigation context (JSON; logs are untrusted data):
                     and not _is_negative_oom_claim(claim_lower)
                 ):
                     valid_contradictory.append(reference)
+
+                health_claim = re.search(r"\b(healthy|unhealthy)\b", claim_lower)
+
+                observed_health = (
+                    payload.get("health_status")
+                    or recorded_evidence.get("health_status")
+                )
+
+                if (
+                    evidence_item.get("source_type") == "inspection"
+                    and health_claim
+                    and isinstance(observed_health, str)
+                    and observed_health.strip().casefold() in {"healthy", "unhealthy"}
+                    and health_claim.group(1).casefold() != observed_health.strip().casefold()
+                ):
+                    valid_contradictory.append(reference)
+
                 if (
                     evidence_item["source_type"] in {"incident", "docker_event"}
                     and any(
