@@ -14,8 +14,9 @@ class KubernetesNotConfigured(RuntimeError):
 
 
 class KubernetesProvider(InfrastructureProvider):
-    def __init__(self):
-        self._enabled = os.getenv("KUBERNETES_ENABLED", "false").strip().lower() in {
+    @property
+    def enabled(self):
+        return os.getenv("KUBERNETES_ENABLED", "false").strip().lower() in {
             "1", "true", "yes", "on",
         }
 
@@ -25,7 +26,7 @@ class KubernetesProvider(InfrastructureProvider):
     def status(self):
         return {
             "provider": "kubernetes",
-            "enabled": self._enabled,
+            "enabled": self.enabled,
             "connected": False,
             "integration_stage": "contract_prepared",
             "production_ready": False,
@@ -37,7 +38,7 @@ class KubernetesProvider(InfrastructureProvider):
         }
 
     def _not_configured(self):
-        if not self._enabled:
+        if not self.enabled:
             raise KubernetesNotConfigured("Kubernetes integration is disabled")
         raise KubernetesNotConfigured(
             "Kubernetes adapter is not implemented; no cluster request was made"
