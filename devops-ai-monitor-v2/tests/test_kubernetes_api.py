@@ -5,59 +5,105 @@ from unittest.mock import patch
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
-from kubernetes_api import router
+from kubernetes_api import create_kubernetes_router
+from providers import DockerProvider, KubernetesProvider
+from providers.kubernetes_provider import KubernetesProviderError
+
+
+class KubernetesProviderContractTests(unittest.TestCase):
+    def test_provider_implements_shared_infrastructure_interface(self):
+        provider = KubernetesProvider()
+        self.assertEqual(provider.name(), "kubernetes")
+        self.assertTrue(callable(provider.status))
+        self.assertTrue(callable(provider.list_resources))
+        self.assertIsInstance(provider, type(DockerProvider()))
+
+    def test_status_is_explicitly_disconnected_and_not_production_ready(self):
+        with patch.dict(os.environ, {"KUBERNETES_ENABLED": "false"}):
+            status = KubernetesProvider().status()
+        self.assertFalse(status["enabled"])
+        self.assertFalse(status["connected"])
+        self.assertFalse(status["configuration_present"])
+        self.assertFalse(status["production_ready"])
+        self.assertFalse(status["write_operations_enabled"])
+        self.assertEqual(status["connection_mode"], "not_configured")
+
+    def test_disabled_provider_raises_typed_503(self):
+        with patch.dict(os.environ, {"KUBERNETES_ENABLED": "false"}):
+            with self.assertRaises(KubernetesProviderError) as caught:
+                KubernetesProvider().list_namespaces()
+        self.assertEqual(caught.exception.status_code, 503)
+        self.assertEqual(caught.exception.code, "integration_disabled")
+
+    def test_enabled_but_unimplemented_provider_raises_typed_501(self):
+        with patch.dict(os.environ, {"KUBERNETES_ENABLED": "true"}):
+            with self.assertRaises(KubernetesProviderError) as caught:
+                KubernetesProvider().list_namespaces()
+        self.assertEqual(caught.exception.status_code, 501)
+        self.assertEqual(caught.exception.code, "connector_not_implemented")
 
 
 class KubernetesApiContractTests(unittest.TestCase):
     def setUp(self):
+        self.provider = KubernetesProvider()
         app = FastAPI()
-        app.include_router(router)
+        app.include_router(create_kubernetes_router(self.provider))
         self.client = TestClient(app)
 
-    def test_status_reports_prepared_but_not_connected(self):
+    def test_status_and_capabilities_are_available_without_cluster(self):
         with patch.dict(os.environ, {"KUBERNETES_ENABLED": "false"}):
-            response = self.client.get("/kubernetes/status")
-        self.assertEqual(response.status_code, 200)
-        data = response.json()
-        self.assertEqual(data["integration_stage"], "contract_prepared")
-        self.assertFalse(data["enabled"])
-        self.assertFalse(data["connected"])
-        self.assertFalse(data["production_ready"])
-        self.assertFalse(data["write_operations_enabled"])
+            status = self.client.get("/kubernetes/status")
+            capabilities = self.client.get("/kubernetes/capabilities")
+        self.assertEqual(status.status_code, 200)
+        self.assertEqual(capabilities.status_code, 200)
+        self.assertFalse(status.json()["connected"])
+        self.assertFalse(capabilities.json()["production_ready"])
+        self.assertIn("list_pods", capabilities.json()["planned_read_only"])
 
-    def test_capabilities_list_docker_parity_read_only_surface(self):
-        response = self.client.get("/kubernetes/capabilities")
-        self.assertEqual(response.status_code, 200)
-        planned = response.json()["planned_read_only"]
-        for item in (
-            "list_namespaces", "list_nodes", "list_pods",
-            "pod_diagnostics", "pod_metrics", "pod_logs", "namespace_events",
-        ):
-            self.assertIn(item, planned)
-
-    def test_operations_are_503_when_feature_disabled(self):
+    def test_disabled_operations_return_stable_503_error_contract(self):
         with patch.dict(os.environ, {"KUBERNETES_ENABLED": "false"}):
             response = self.client.get("/kubernetes/namespaces/default/pods")
         self.assertEqual(response.status_code, 503)
-        self.assertFalse(response.json()["detail"]["cluster_request_made"])
+        detail = response.json()["detail"]
+        self.assertEqual(detail["code"], "integration_disabled")
+        self.assertFalse(detail["cluster_request_made"])
 
-    def test_enabled_flag_does_not_claim_a_live_cluster_or_fake_results(self):
+    def test_enabled_but_unimplemented_operations_return_501_not_fake_data(self):
         with patch.dict(os.environ, {"KUBERNETES_ENABLED": "true"}):
-            status = self.client.get("/kubernetes/status")
             response = self.client.get("/kubernetes/namespaces/default/pods")
-        self.assertEqual(status.status_code, 200)
-        self.assertTrue(status.json()["enabled"])
-        self.assertFalse(status.json()["connected"])
         self.assertEqual(response.status_code, 501)
-        self.assertEqual(response.json()["detail"]["code"], "adapter_not_implemented")
-        self.assertFalse(response.json()["detail"]["cluster_request_made"])
+        detail = response.json()["detail"]
+        self.assertEqual(detail["code"], "connector_not_implemented")
+        self.assertFalse(detail["cluster_request_made"])
 
-    def test_log_tail_is_bounded(self):
+    def test_all_read_only_route_contracts_fail_closed_until_connector_exists(self):
+        routes = [
+            "/kubernetes/resources",
+            "/kubernetes/namespaces",
+            "/kubernetes/nodes",
+            "/kubernetes/namespaces/default/pods",
+            "/kubernetes/namespaces/default/pods/demo/diagnostics",
+            "/kubernetes/namespaces/default/pods/demo/metrics",
+            "/kubernetes/namespaces/default/pods/demo/logs",
+            "/kubernetes/namespaces/default/events",
+        ]
         with patch.dict(os.environ, {"KUBERNETES_ENABLED": "true"}):
-            response = self.client.get(
+            for route in routes:
+                with self.subTest(route=route):
+                    response = self.client.get(route)
+                    self.assertEqual(response.status_code, 501)
+                    self.assertFalse(response.json()["detail"]["cluster_request_made"])
+
+    def test_log_tail_and_event_limit_are_bounded(self):
+        with patch.dict(os.environ, {"KUBERNETES_ENABLED": "true"}):
+            logs = self.client.get(
                 "/kubernetes/namespaces/default/pods/demo/logs?tail=5000"
             )
-        self.assertEqual(response.status_code, 422)
+            events = self.client.get(
+                "/kubernetes/namespaces/default/events?limit=1000"
+            )
+        self.assertEqual(logs.status_code, 422)
+        self.assertEqual(events.status_code, 422)
 
 
 if __name__ == "__main__":
