@@ -23,7 +23,7 @@ from incident_manager import IncidentManager
 from monitor import DockerMonitor
 from evaluation import run_evaluation
 from providers import DockerProvider, KubernetesProvider
-from kubernetes_api import router as kubernetes_router
+from kubernetes_api import create_kubernetes_router
 from telemetry import configure_telemetry, get_telemetry_status
 from followup_collector import (
     FOLLOWUP_ACTIONS,
@@ -70,11 +70,11 @@ async def lifespan(app: FastAPI):
 
 app = FastAPI(
     title=APP_NAME,
-    description="Read-only Docker monitoring with local Ollama log and state analysis.",
+    description="Read-only Docker monitoring with an experimental, disconnected Kubernetes provider API contract and local Ollama analysis.",
     version="0.4.0",
     lifespan=lifespan,
 )
-app.include_router(kubernetes_router)
+app.include_router(create_kubernetes_router(kubernetes_provider))
 telemetry_runtime = configure_telemetry(app)
 
 cors_origins = [
