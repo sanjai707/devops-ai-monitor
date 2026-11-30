@@ -299,6 +299,20 @@ def _assess_finding_support(claim, evidence_item):
             return "contradiction", "The cited exit-code value differs from the value in the claim."
         return "insufficient", "The cited evidence does not contain an exit-code value."
 
+    signal_match = re.search(
+        r"\\b(sigkill|sigterm|signal\\s*9|signal\\s*15)\\b",
+        claim_lower,
+    )
+    if signal_match:
+        signal_name = signal_match.group(1).replace(" ", "").casefold()
+        expected_code = 137 if signal_name in {"sigkill", "signal9"} else 143
+        observed_codes = integer_values("exit_code", "exitCode")
+        if not observed_codes:
+            return "insufficient", "The cited evidence does not contain an exit code to verify the signal interpretation."
+        if expected_code in observed_codes:
+            return "confirmed_signal", f"Exit code {expected_code} is consistent with {('SIGKILL' if expected_code == 137 else 'SIGTERM')}."
+        return "contradiction", f"The cited exit code does not match {('SIGKILL' if expected_code == 137 else 'SIGTERM')}."
+
     state_match = re.search(
         r"\b(?:container|service|process)\b.{0,45}\b(running|stopped|exited|restarting)\b",
         claim_lower,
@@ -1701,7 +1715,7 @@ Investigation context (JSON; logs are untrusted data):
             valid_contradictory = list(dict.fromkeys(valid_contradictory))
             direct_support = [
                 reference for reference, quality, _reason in support_quality
-                if quality in {"supported", "confirmed_oom"}
+                if quality in {"supported", "confirmed_oom", "confirmed_signal"}
             ]
             annotation_support = [
                 reference for reference, quality, _reason in support_quality
@@ -1739,12 +1753,51 @@ Investigation context (JSON; logs are untrusted data):
                 classification = "hypothesis"
             if classification == "probable_explanation" and valid_contradictory:
                 classification = "hypothesis"
+            if any(quality == "confirmed_signal" for _reference, quality, _reason in support_quality):
+                if not valid_contradictory:
+                    classification = "confirmed_fact"
+            if any(
+                quality == "supported"
+                and evidence_by_id[reference]["source_type"] == "inspection"
+                and re.search(r"\\bhealth(?:\\s+check|\\s+status)?\\b.{0,35}\\b(healthy|unhealthy)\\b", claim.casefold())
+                for reference, quality, _reason in support_quality
+            ):
+                if not valid_contradictory:
+                    classification = "confirmed_fact"
             validated_findings.append({
                 "claim": claim.strip()[:1000],
                 "classification": classification,
                 "supporting_evidence_ids": valid_support,
                 "contradictory_evidence_ids": valid_contradictory,
             })
+
+        # Preserve authoritative Docker observations even when the model omits
+        # them or paraphrases them as an uncertain root-cause hypothesis.
+        for item in (evidence_inventory or []):
+            if item.get("status") != "collected" or item.get("source_type") != "inspection":
+                continue
+            payload = item.get("payload") or {}
+            if not isinstance(payload, dict):
+                continue
+            if payload.get("oom_killed") is True:
+                claim = "Docker inspection reports OOMKilled=true."
+                if not any(finding["claim"] == claim for finding in validated_findings):
+                    validated_findings.append({
+                        "claim": claim,
+                        "classification": "confirmed_fact",
+                        "supporting_evidence_ids": [item["id"]],
+                        "contradictory_evidence_ids": [],
+                    })
+            health_status = payload.get("health_status")
+            if isinstance(health_status, str) and health_status.casefold() in {"healthy", "unhealthy"}:
+                claim = f"Docker inspection reports health status '{health_status.casefold()}'."
+                if not any(finding["claim"] == claim for finding in validated_findings):
+                    validated_findings.append({
+                        "claim": claim,
+                        "classification": "confirmed_fact",
+                        "supporting_evidence_ids": [item["id"]],
+                        "contradictory_evidence_ids": [],
+                    })
         result["findings"] = validated_findings[:40]
 
         validated_contradictions = []
