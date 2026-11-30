@@ -273,6 +273,43 @@ docker compose up --build -d
 docker compose ps
 ```
 
+
+## Experimental Kubernetes integration (API contract prepared)
+
+Kubernetes is being added as a second infrastructure provider alongside Docker.
+This phase prepares the API and provider contract for Docker-like read-only
+capabilities, but deliberately does not connect to a cluster and is **not
+production ready**.
+
+The existing Docker routes and monitoring behavior remain unchanged. The
+Kubernetes routes are separate:
+
+- `GET /kubernetes/status` — provider enablement and connection state.
+- `GET /kubernetes/capabilities` — supported/planned API surface and security prerequisites.
+- `GET /kubernetes/resources`, `/namespaces`, and `/nodes` — future inventory endpoints.
+- `GET /kubernetes/namespaces/{namespace}/pods` — future pod inventory.
+- `GET /kubernetes/namespaces/{namespace}/pods/{pod_name}/diagnostics` — future pod state and condition details.
+- `GET /kubernetes/namespaces/{namespace}/pods/{pod_name}/metrics` — future CPU/memory metrics (requires a metrics source such as metrics-server).
+- `GET /kubernetes/namespaces/{namespace}/pods/{pod_name}/logs?tail=150` — future bounded pod logs.
+- `GET /kubernetes/namespaces/{namespace}/events` — future namespace events.
+
+`KUBERNETES_ENABLED=false` remains the default. Disabled operations return
+HTTP 503. If the flag is enabled before the client is implemented, operations
+return HTTP 501 with an explicit `adapter_not_implemented` response. These
+responses never fabricate cluster data and never attempt a network connection.
+No Kubernetes SDK or credentials are loaded in this phase.
+
+The future implementation should use a dedicated read-only ServiceAccount,
+least-privilege RBAC, verified TLS, explicit cluster selection, bounded
+timeouts, credential rotation, and audit logging. No write verbs, pod exec,
+restart, delete, patch, or autonomous remediation are included in this contract.
+
+Run the contract tests:
+
+```powershell
+python -m unittest discover -s tests -p "test_kubernetes_api.py" -v
+```
+
 ## Security
 - API binds to `127.0.0.1:8000`.
 - Dashboard binds to `127.0.0.1:3000`.
