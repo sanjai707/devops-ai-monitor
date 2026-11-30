@@ -78,8 +78,8 @@ above for the current suite.
 Run the deterministic 30-case evidence-validator evaluation without Ollama:
 `python scripts/evaluate_validator.py --output reports/deterministic-evaluation.json`
 
-Run the eligible curated cases against local Qwen and save a separate live-model
-report:
+Run all 30 curated evidence fixtures against local Qwen and save a separate
+live-model report:
 `python scripts/evaluate_ollama.py --model qwen2.5:3b --max-cases 30 --prompt-version evidence-grounded-v2 --output reports/ollama-evaluation-v3.json`
 
 Reports include the fixture dataset SHA-256 and prompt version. Model execution

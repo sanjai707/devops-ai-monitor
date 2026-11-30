@@ -1,6 +1,7 @@
 import hashlib
 import json
 import os
+import time
 from copy import deepcopy
 from datetime import datetime, timezone
 from pathlib import Path
@@ -14,6 +15,15 @@ from ai_investigator import (
 
 
 DATASET_PATH = Path(__file__).parent / "evaluation" / "evaluation_cases.json"
+
+
+def select_live_evaluation_cases(dataset, case_ids=None, max_cases=30):
+    requested_ids = set(case_ids or [])
+    selected = [
+        case for case in dataset["cases"]
+        if not requested_ids or case["id"] in requested_ids
+    ]
+    return selected[:max(1, min(int(max_cases), 30))]
 
 
 def run_evaluation(
@@ -225,11 +235,7 @@ def run_live_model_evaluation(
     dataset_bytes = DATASET_PATH.read_bytes()
     dataset = json.loads(dataset_bytes)
     dataset_sha256 = hashlib.sha256(dataset_bytes).hexdigest()
-    selected = [
-        case for case in dataset["cases"]
-        if not case.get("expect", {}).get("must_reject")
-        and (not case_ids or case["id"] in set(case_ids))
-    ][:max(1, min(int(max_cases), 30))]
+    selected = select_live_evaluation_cases(dataset, case_ids, max_cases)
     started_at = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
     results = []
 
@@ -298,29 +304,46 @@ def run_live_model_evaluation(
             "evidence_inventory": inventory,
             "timeline": timeline,
         }
+        inference_started = None
         try:
+            inference_started = time.perf_counter()
             report = investigator._request_investigation(evidence)
+            inference_latency = round(time.perf_counter() - inference_started, 4)
             results.append({
                 "case_id": case["id"],
                 "review_criteria": case.get("review_criteria", []),
+                "fixture_expectations": case.get("expect", {}),
                 "status": "completed",
                 "confidence": report.get("confidence"),
+                "confidence_explanation": report.get("confidence_explanation"),
                 "root_cause_assessment": report.get("root_cause"),
                 "summary": report.get("summary"),
+                "confirmed_facts": report.get("confirmed_facts", []),
+                "hypotheses": report.get("hypotheses", []),
+                "evidence": report.get("evidence", []),
                 "findings": report.get("findings", []),
                 "missing_information": report.get("missing_information", []),
+                "recommended_checks": report.get("recommended_checks", []),
+                "suggested_remediation": report.get("suggested_remediation", []),
+                "corrective_actions": report.get("corrective_actions", []),
+                "read_only_checks": report.get("read_only_checks", []),
                 "read_only_followups_proposed": [
                     item.get("followup_action_id")
                     for item in report.get("read_only_checks", [])
                     if item.get("followup_action_id")
                 ],
                 "evidence_inventory": report.get("evidence_inventory", []),
+                "inference_latency_seconds": inference_latency,
             })
         except Exception as exc:
             results.append({
                 "case_id": case["id"],
                 "review_criteria": case.get("review_criteria", []),
+                "fixture_expectations": case.get("expect", {}),
                 "status": "failed",
+                "inference_latency_seconds": round(
+                    time.perf_counter() - inference_started, 4
+                ) if inference_started is not None else None,
                 "error": redact_log_secrets(
                     f"{type(exc).__name__}: {exc}"
                 )[:500],
@@ -340,6 +363,19 @@ def run_live_model_evaluation(
         "selected_cases": len(selected),
         "completed_cases": sum(item["status"] == "completed" for item in results),
         "failed_cases": sum(item["status"] == "failed" for item in results),
+        "average_inference_latency_seconds": round(
+            sum(
+                item["inference_latency_seconds"] for item in results
+                if item["inference_latency_seconds"] is not None
+            ) / sum(
+                item["inference_latency_seconds"] is not None for item in results
+            ),
+            4,
+        ) if any(
+            item["inference_latency_seconds"] is not None for item in results
+        ) else None,
+        "token_usage": None,
+        "token_usage_status": "not_captured_by_current_evaluation_harness",
         "root_cause_accuracy": None,
         "root_cause_accuracy_status": "not_scored_no_independently_adjudicated_labels",
         "review_note": (

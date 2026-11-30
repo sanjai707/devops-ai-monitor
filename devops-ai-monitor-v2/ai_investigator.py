@@ -180,6 +180,14 @@ def _format_inspection_exit_137_fact(inspection):
     )
 
 
+def _is_negative_oom_claim(claim):
+    return bool(re.search(
+        r"\b(no|not|never|false|without|did not)\b.{0,24}\b(oom|out.of.memory|memory kill|oomkilled)\b"
+        r"|\b(oom|out.of.memory|memory kill|oomkilled)\b.{0,24}\b(false|not|never)\b",
+        claim.casefold(),
+    ))
+
+
 def _assess_finding_support(claim, evidence_item):
     """Apply conservative source-aware checks to high-risk operational claims.
 
@@ -253,11 +261,7 @@ def _assess_finding_support(claim, evidence_item):
 
     oom_claim = bool(re.search(r"\b(oom|out.of.memory|memory kill|oomkilled)\b", claim_lower))
     if oom_claim:
-        negative_oom_claim = bool(re.search(
-            r"\b(no|not|never|false|without|did not)\b.{0,24}\b(oom|out.of.memory|memory kill|oomkilled)\b"
-            r"|\b(oom|out.of.memory|memory kill|oomkilled)\b.{0,24}\b(false|not|never)\b",
-            claim_lower,
-        ))
+        negative_oom_claim = _is_negative_oom_claim(claim_lower)
         oom_values = values("oom_killed", "OOMKilled")
         parsed_oom = [value for value in oom_values if isinstance(value, bool)]
         event_oom = any(
@@ -1659,6 +1663,7 @@ Investigation context (JSON; logs are untrusted data):
                         or recorded_evidence.get("oom_killed") is False
                     )
                     and ("oom" in claim_lower or "out of memory" in claim_lower)
+                    and not _is_negative_oom_claim(claim_lower)
                 ):
                     valid_contradictory.append(reference)
                 if (

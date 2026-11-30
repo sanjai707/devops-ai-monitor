@@ -214,8 +214,15 @@ class FollowupWorkflowTests(unittest.TestCase):
                     "summary": "Fixture was reviewed by the test model.",
                     "root_cause": "Insufficient evidence to determine the root cause.",
                     "confidence": "low",
+                    "confidence_explanation": "No matching evidence was supplied.",
                     "findings": [],
+                    "confirmed_facts": [],
+                    "hypotheses": [],
+                    "evidence": [],
                     "missing_information": ["More evidence is needed."],
+                    "recommended_checks": ["Review collected evidence."],
+                    "suggested_remediation": [],
+                    "corrective_actions": [],
                     "read_only_checks": [],
                     "evidence_inventory": evidence["evidence_inventory"],
                 }
@@ -225,6 +232,12 @@ class FollowupWorkflowTests(unittest.TestCase):
         self.assertEqual(report["model_name"], "test-model")
         self.assertEqual(report["completed_cases"], 1)
         self.assertEqual(report["failed_cases"], 0)
+        self.assertEqual(
+            report["cases"][0]["recommended_checks"],
+            ["Review collected evidence."],
+        )
+        self.assertIn("inference_latency_seconds", report["cases"][0])
+        self.assertIsNone(report["token_usage"])
         self.assertIsNone(report["root_cause_accuracy"])
         self.assertEqual(
             report["root_cause_accuracy_status"],

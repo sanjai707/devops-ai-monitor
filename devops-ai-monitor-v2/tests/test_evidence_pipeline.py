@@ -1,6 +1,7 @@
 import copy
 import tempfile
 import unittest
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from unittest.mock import patch
 
@@ -135,10 +136,17 @@ class EvidencePipelineTests(unittest.TestCase):
     def test_sqlite_event_deduplication_and_metric_window(self):
         with tempfile.TemporaryDirectory() as directory:
             database = IncidentDatabase(str(Path(directory) / "incidents.db"))
+            base_time = datetime.now(timezone.utc).replace(microsecond=0)
+
+            def timestamp(offset_seconds):
+                return (base_time + timedelta(seconds=offset_seconds)).strftime(
+                    "%Y-%m-%dT%H:%M:%SZ"
+                )
+
             event = {
                 "event_id": "event-1",
-                "event_time": "2026-11-21T10:00:00Z",
-                "collected_at": "2026-11-21T10:00:01Z",
+                "event_time": timestamp(-5),
+                "collected_at": timestamp(-4),
                 "container_id": "container-full-id",
                 "container_name": "sample",
                 "action": "die",
@@ -149,7 +157,7 @@ class EvidencePipelineTests(unittest.TestCase):
             database.record_metric_sample({
                 "container_id": "container-full-id",
                 "container_name": "sample",
-                "observed_at": "2026-11-21T10:00:05Z",
+                "observed_at": timestamp(-2),
                 "cpu_percent": 12.5,
                 "memory_usage_bytes": 100,
                 "memory_limit_bytes": 1000,
@@ -163,7 +171,7 @@ class EvidencePipelineTests(unittest.TestCase):
             database.record_metric_sample({
                 "container_id": "container-full-id",
                 "container_name": "sample",
-                "observed_at": "2026-11-21T10:00:06Z",
+                "observed_at": timestamp(-1),
                 "cpu_percent": 15.5,
                 "memory_usage_bytes": 150,
                 "memory_limit_bytes": 1000,
@@ -175,7 +183,7 @@ class EvidencePipelineTests(unittest.TestCase):
                 "health_status": None,
             })
             events, metrics = database.evidence_window(
-                "container", "2026-11-21T09:59:00Z", "2026-11-21T10:01:00Z"
+                "container", timestamp(-60), timestamp(60)
             )
             self.assertEqual(len(events), 1)
             self.assertEqual(events[0]["attributes"]["exitCode"], "137")
@@ -192,8 +200,8 @@ class EvidencePipelineTests(unittest.TestCase):
                 "title": "Sample stopped",
                 "status": "open",
                 "evidence": {},
-                "created_at": "2026-11-21T10:00:00Z",
-                "updated_at": "2026-11-21T10:00:00Z",
+                "created_at": timestamp(-5),
+                "updated_at": timestamp(-5),
             })
             action = database.store_operator_action({
                 "incident_id": 1,
@@ -203,13 +211,13 @@ class EvidencePipelineTests(unittest.TestCase):
                 "actor": "test",
                 "context": "Controlled stop test",
                 "source": "test_harness",
-                "occurred_at": "2026-11-21T10:00:10Z",
-                "collected_at": "2026-11-21T10:00:11Z",
+                "occurred_at": timestamp(5),
+                "collected_at": timestamp(6),
             })
             self.assertEqual(action["source"], "test_harness")
             self.assertEqual(
                 len(database.operator_actions_in_window(
-                    1, "2026-11-21T09:59:00Z", "2026-11-21T10:01:00Z"
+                    1, timestamp(-60), timestamp(60)
                 )),
                 1,
             )

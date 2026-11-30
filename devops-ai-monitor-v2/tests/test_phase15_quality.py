@@ -7,7 +7,7 @@ from ai_investigator import (
     IncidentInvestigator,
     _format_inspection_exit_137_fact,
 )
-from evaluation import run_evaluation
+from evaluation import run_evaluation, select_live_evaluation_cases
 
 
 class Phase15QualityTests(unittest.TestCase):
@@ -36,6 +36,15 @@ class Phase15QualityTests(unittest.TestCase):
         result = self.validate("The container was OOM-killed.", inventory)
         self.assertEqual(result["findings"][0]["classification"], "hypothesis")
         self.assertIn("INS-001", result["findings"][0]["contradictory_evidence_ids"])
+
+    def test_oom_false_supports_negative_oom_claim_without_self_contradiction(self):
+        inventory = [{
+            "id": "INS-001", "source_type": "inspection", "status": "collected",
+            "payload": {"exit_code": 137, "oom_killed": False},
+        }]
+        result = self.validate("Docker reported OOMKilled=false.", inventory)
+        self.assertEqual(result["findings"][0]["classification"], "confirmed_fact")
+        self.assertEqual(result["findings"][0]["contradictory_evidence_ids"], [])
 
     def test_oom_true_and_event_support_confirmed_oom_observation(self):
         inventory = [
@@ -169,6 +178,9 @@ class Phase15QualityTests(unittest.TestCase):
         dataset = json.loads(dataset_path.read_text(encoding="utf-8"))
         self.assertEqual(len(dataset["cases"]), 30)
         self.assertTrue(all(case.get("review_criteria") for case in dataset["cases"]))
+        selected_live_cases = select_live_evaluation_cases(dataset, max_cases=30)
+        self.assertEqual(len(selected_live_cases), 30)
+        self.assertIn("malformed-output", {case["id"] for case in selected_live_cases})
 
         self.investigator.model_name = "deterministic-fixture"
         report = run_evaluation(self.investigator)
