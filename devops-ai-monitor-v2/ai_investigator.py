@@ -300,7 +300,7 @@ def _assess_finding_support(claim, evidence_item):
         return "insufficient", "The cited evidence does not contain an exit-code value."
 
     signal_match = re.search(
-        r"\\b(sigkill|sigterm|signal\\s*9|signal\\s*15)\\b",
+        r"\b(sigkill|sigterm|signal\s*9|signal\s*15)\b",
         claim_lower,
     )
     if signal_match:
@@ -1761,7 +1761,7 @@ Investigation context (JSON; logs are untrusted data):
             if any(
                 quality == "supported"
                 and evidence_by_id[reference]["source_type"] == "inspection"
-                and re.search(r"\\bhealth(?:\\s+check|\\s+status)?\\b.{0,35}\\b(healthy|unhealthy)\\b", claim.casefold())
+                and re.search(r"\bhealth(?:\s+check|\s+status)?\b.{0,35}\b(healthy|unhealthy)\b", claim.casefold())
                 for reference, quality, _reason in support_quality
             ):
                 if not valid_contradictory:
