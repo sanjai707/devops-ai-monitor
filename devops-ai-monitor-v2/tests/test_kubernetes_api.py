@@ -6,7 +6,8 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 from kubernetes_api import create_kubernetes_router
-from providers import DockerProvider, KubernetesProvider
+from providers import KubernetesProvider
+from providers.base import InfrastructureProvider
 from providers.kubernetes_provider import KubernetesProviderError
 
 
@@ -16,7 +17,7 @@ class KubernetesProviderContractTests(unittest.TestCase):
         self.assertEqual(provider.name(), "kubernetes")
         self.assertTrue(callable(provider.status))
         self.assertTrue(callable(provider.list_resources))
-        self.assertIsInstance(provider, type(DockerProvider()))
+        self.assertIsInstance(provider, InfrastructureProvider)
 
     def test_status_is_explicitly_disconnected_and_not_production_ready(self):
         with patch.dict(os.environ, {"KUBERNETES_ENABLED": "false"}):
