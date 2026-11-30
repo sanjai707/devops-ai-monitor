@@ -365,5 +365,75 @@ class QualityAuditTests(unittest.TestCase):
             self.assertEqual(winners[0]["status"], "processing")
 
 
+    def test_signal_interpretation_matches_exit_code(self):
+        investigator = IncidentInvestigator.__new__(IncidentInvestigator)
+        inventory = [{
+            "id": "INS-001",
+            "source_type": "inspection",
+            "status": "collected",
+            "payload": {"status": "exited", "exit_code": 143, "oom_killed": False},
+        }]
+        mismatch = investigator._validate_result({
+            "findings": [{
+                "claim": "The container was killed by SIGKILL.",
+                "classification": "confirmed_fact",
+                "supporting_evidence_ids": ["INS-001"],
+                "contradictory_evidence_ids": [],
+            }],
+        }, inventory)
+        self.assertEqual(mismatch["findings"][0]["classification"], "hypothesis")
+        self.assertIn("INS-001", mismatch["findings"][0]["contradictory_evidence_ids"])
+
+        matching = investigator._validate_result({
+            "findings": [{
+                "claim": "The container exited consistently with SIGTERM.",
+                "classification": "hypothesis",
+                "supporting_evidence_ids": ["INS-001"],
+                "contradictory_evidence_ids": [],
+            }],
+        }, inventory)
+        self.assertEqual(matching["findings"][0]["classification"], "confirmed_fact")
+
+    def test_docker_inspection_health_status_is_preserved_as_fact(self):
+        investigator = IncidentInvestigator.__new__(IncidentInvestigator)
+        inventory = [{
+            "id": "INS-001",
+            "source_type": "inspection",
+            "status": "collected",
+            "payload": {"status": "running", "health_status": "unhealthy"},
+        }]
+        result = investigator._validate_result({
+            "findings": [{
+                "claim": "The container is healthy.",
+                "classification": "confirmed_fact",
+                "supporting_evidence_ids": ["INS-001"],
+                "contradictory_evidence_ids": [],
+            }],
+        }, inventory)
+        self.assertEqual(result["findings"][0]["classification"], "hypothesis")
+        self.assertTrue(any(
+            finding["claim"] == "Docker inspection reports health status 'unhealthy'."
+            and finding["classification"] == "confirmed_fact"
+            and finding["supporting_evidence_ids"] == ["INS-001"]
+            for finding in result["findings"]
+        ))
+
+    def test_docker_inspection_oom_flag_is_preserved_as_fact(self):
+        investigator = IncidentInvestigator.__new__(IncidentInvestigator)
+        inventory = [{
+            "id": "INS-001",
+            "source_type": "inspection",
+            "status": "collected",
+            "payload": {"exit_code": 137, "oom_killed": True},
+        }]
+        result = investigator._validate_result({"findings": []}, inventory)
+        self.assertTrue(any(
+            finding["claim"] == "Docker inspection reports OOMKilled=true."
+            and finding["classification"] == "confirmed_fact"
+            and finding["supporting_evidence_ids"] == ["INS-001"]
+            for finding in result["findings"]
+        ))
+
+
 if __name__ == "__main__":
     unittest.main()
