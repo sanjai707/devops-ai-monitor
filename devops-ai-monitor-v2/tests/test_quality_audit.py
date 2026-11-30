@@ -38,10 +38,16 @@ class QualityAuditTests(unittest.TestCase):
     def test_network_counter_reset_and_historical_summary(self):
         with tempfile.TemporaryDirectory() as directory:
             db = IncidentDatabase(str(Path(directory) / "audit.db"))
+            # Use a moving timestamp so the retention policy does not
+            # delete these fixtures when CI runs on a later date.
+            base_time = datetime.now(timezone.utc).replace(microsecond=0)
             samples = [
-                ("2026-11-23T12:00:00Z", 1000, 2000),
-                ("2026-11-23T12:00:10Z", 1100, 2100),
-                ("2026-11-23T12:00:20Z", 100, 300),
+                ((base_time + timedelta(seconds=offset)).strftime("%Y-%m-%dT%H:%M:%SZ"), rx, tx)
+                for offset, rx, tx in (
+                    (0, 1000, 2000),
+                    (10, 1100, 2100),
+                    (20, 100, 300),
+                )
             ]
             for observed, rx, tx in samples:
                 db.record_metric_sample({
@@ -58,16 +64,14 @@ class QualityAuditTests(unittest.TestCase):
                     "restart_count": 0,
                     "health_status": "healthy",
                 })
-            _, metrics = db.evidence_window(
-                "container", "2026-11-23T11:59:00Z", "2026-11-23T12:01:00Z"
-            )
+            window_start = (base_time - timedelta(minutes=1)).strftime("%Y-%m-%dT%H:%M:%SZ")
+            window_end = (base_time + timedelta(minutes=1)).strftime("%Y-%m-%dT%H:%M:%SZ")
+            _, metrics = db.evidence_window("container", window_start, window_end)
             self.assertEqual(len(metrics), 3)
             self.assertEqual(metrics[1]["network_rx_rate_bytes_per_sec"], 10.0)
             self.assertEqual(metrics[2]["counter_reset"], 1)
             self.assertIsNone(metrics[2]["network_rx_rate_bytes_per_sec"])
-            summary = db.metric_summary(
-                "container", "2026-11-23T11:59:00Z", "2026-11-23T12:01:00Z"
-            )
+            summary = db.metric_summary("container", window_start, window_end)
             self.assertEqual(summary["sample_count"], 3)
             self.assertEqual(summary["counter_resets"], 1)
 
