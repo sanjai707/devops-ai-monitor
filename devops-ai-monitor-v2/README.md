@@ -18,6 +18,46 @@ Read-only Docker monitoring with local Ollama analysis.
 - Direct analysis includes at most 300 log lines / 20 KB. Its response returns a `model_input_summary` describing diagnostic fields, included log counts/bytes, redaction and truncation status, and confirms that container environment variables were not collected. Raw logs are not echoed in the response.
 - The analysis prompt distinguishes evidence from hypotheses and avoids claiming the initiator of a SIGTERM without evidence.
 
+## Evidence-verified investigation pipeline
+
+The investigation response is composed from verified output rather than trusted
+directly from model prose:
+
+1. `evidence_engine.py` extracts typed values only from collected, structured
+   evidence and preserves each evidence ID and source type.
+2. `ai_investigator.py` obtains the model's proposed findings; the existing
+   source-aware validator checks supported high-risk claim types and
+   contradictions.
+3. `confidence_engine.py` reports observed-fact confidence separately from
+   root-cause confidence. A confirmed Docker observation does not by itself
+   establish why the incident occurred.
+4. `recommendation_engine.py` replaces free-form model recommendations with
+   bounded, read-only checks selected from structured evidence. Conflicting
+   OOM indicators trigger reconciliation rather than a capacity-change
+   recommendation. Corrective actions are not generated automatically.
+5. `response_composer.py` rebuilds the summary and root-cause assessment from
+   verified findings. A probable cause is not surfaced as the root cause unless
+   it has non-contradictory support from multiple collected infrastructure
+   source types; otherwise the result remains insufficient.
+
+The response includes `evidence_facts` and an `investigation_quality` object
+so the UI and reviewers can inspect the extracted facts and the two confidence
+dimensions. This is a conservative verification layer, not general natural
+language entailment. Claims outside the explicitly checked signal families
+must not be interpreted as universally proven by an evidence ID.
+
+Run the focused quality regressions:
+
+```powershell
+python -m unittest discover -s tests -p "test_investigation_quality.py" -v
+python -m unittest discover -s tests -p "test_*.py" -v
+```
+
+The focused suite checks collected-versus-unavailable evidence, source
+provenance, separate fact/root-cause confidence, conflicting OOM handling,
+unhealthy-container diagnostics, rejection of a deliberately incorrect health
+claim, and refusal to promote a single-source causal hypothesis.
+
 ## Prerequisites
 - Docker Desktop Linux engine running
 - Ollama running on Windows
