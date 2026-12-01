@@ -1677,32 +1677,6 @@ Investigation context (JSON; logs are untrusted data):
                 if quality == "contradiction":
                     valid_contradictory.append(reference)
                 payload = evidence_item.get("payload") or {}
-                recorded_evidence = payload.get("recorded_evidence") or {}
-                if (
-                    (
-                        payload.get("oom_killed") is False
-                        or recorded_evidence.get("oom_killed") is False
-                    )
-                    and ("oom" in claim_lower or "out of memory" in claim_lower)
-                    and not _is_negative_oom_claim(claim_lower)
-                ):
-                    valid_contradictory.append(reference)
-
-                health_claim = re.search(r"\b(healthy|unhealthy)\b", claim_lower)
-
-                observed_health = (
-                    payload.get("health_status")
-                    or recorded_evidence.get("health_status")
-                )
-
-                if (
-                    evidence_item.get("source_type") == "inspection"
-                    and health_claim
-                    and isinstance(observed_health, str)
-                    and observed_health.strip().casefold() in {"healthy", "unhealthy"}
-                    and health_claim.group(1).casefold() != observed_health.strip().casefold()
-                ):
-                    valid_contradictory.append(reference)
 
                 if (
                     evidence_item["source_type"] in {"incident", "docker_event"}
@@ -1736,7 +1710,20 @@ Investigation context (JSON; logs are untrusted data):
                         and payload["memory_percent"] < 85
                     ):
                         valid_contradictory.append(reference)
-            valid_contradictory = list(dict.fromkeys(valid_contradictory))
+            # A model may list the same evidence ID as both supporting and
+            # contradictory. Resolve that overlap using the deterministic
+            # source-aware assessment above: an evidence item that positively
+            # supports this claim cannot also contradict it.
+            positively_supported_references = {
+                reference
+                for reference, quality, _reason in support_quality
+                if quality in {"supported", "confirmed_oom", "confirmed_signal"}
+            }
+            valid_contradictory = [
+                reference
+                for reference in dict.fromkeys(valid_contradictory)
+                if reference not in positively_supported_references
+            ]
             direct_support = [
                 reference for reference, quality, _reason in support_quality
                 if quality in {"supported", "confirmed_oom", "confirmed_signal"}
