@@ -343,7 +343,7 @@ def _assess_finding_support(claim, evidence_item):
         return "contradiction", "The cited runtime state conflicts with the claim."
 
     health_match = re.search(
-        r"\b(?:health(?:\s+check|\s+status)?\b.{0,35})?(healthy|unhealthy)\b",
+        r"\b(?:health(?:\s+check|\s+status)?\b.{0,35}?\b)?(healthy|unhealthy)\b",
         claim_lower,
     )
     if health_match:
@@ -1770,7 +1770,7 @@ Investigation context (JSON; logs are untrusted data):
             if any(
                 quality == "supported"
                 and evidence_by_id[reference]["source_type"] == "inspection"
-                and re.search(r"\b(?:health(?:\s+check|\s+status)?\b.{0,35})?(healthy|unhealthy)\b", claim.casefold())
+                and re.search(r"\b(?:health(?:\s+check|\s+status)?\b.{0,35}?\b)?(healthy|unhealthy)\b", claim.casefold())
                 for reference, quality, _reason in support_quality
             ):
                 if not valid_contradictory:
