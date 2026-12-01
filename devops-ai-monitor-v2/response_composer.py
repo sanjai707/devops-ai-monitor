@@ -30,6 +30,7 @@ def compose_verified_response(result, facts, confidence):
     result["confidence_explanation"] = confidence["root_cause_confidence_explanation"]
     result["fact_confidence"] = confidence["fact_confidence"]
     result["fact_confidence_explanation"] = confidence["fact_confidence_explanation"]
+    result["evidence_facts"] = facts
     result["investigation_quality"] = {
         **confidence,
         "verified_fact_count": len(confirmed),
