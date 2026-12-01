@@ -2,7 +2,7 @@
 INSUFFICIENT_ROOT_CAUSE = "Insufficient evidence to determine the root cause."
 
 
-def compose_verified_response(result, facts, confidence):
+def compose_verified_response(result, facts, confidence, evidence_inventory=None):
     findings = result.get("findings", [])
     confirmed = [
         item for item in findings
@@ -49,6 +49,25 @@ def compose_verified_response(result, facts, confidence):
     result["fact_confidence"] = confidence["fact_confidence"]
     result["fact_confidence_explanation"] = confidence["fact_confidence_explanation"]
     result["evidence_facts"] = facts
+    # Operator actions are preserved as explicitly unverified context.
+    # They can explain a possible timeline but are not independent Docker proof
+    # and must never raise root-cause confidence by themselves.
+    result["operator_context"] = [
+        {
+            "evidence_id": item["id"],
+            "source": (item.get("payload") or {}).get("source"),
+            "action": (item.get("payload") or {}).get("action"),
+            "result": (item.get("payload") or {}).get("result"),
+            "context": (item.get("payload") or {}).get("context"),
+            "event_timestamp": item.get("event_timestamp"),
+            "verification_status": "unverified_operator_annotation",
+        }
+        for item in (evidence_inventory or [])
+        if isinstance(item, dict)
+        and item.get("source_type") == "operator_action"
+        and item.get("status") == "collected"
+        and isinstance(item.get("payload"), dict)
+    ][:20]
     result["investigation_quality"] = {
         **confidence,
         "verified_fact_count": len(confirmed),
