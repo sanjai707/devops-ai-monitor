@@ -79,8 +79,10 @@ class InvestigationQualityTests(unittest.TestCase):
         facts = build_evidence_facts(inventory)
         confidence = calculate_confidence(validated["findings"], inventory)
         result = compose_verified_response(validated, facts, confidence)
-        self.assertFalse(any(item["classification"] == "confirmed_fact" for item in result["findings"]))
+        wrong_claim = next(item for item in result["findings"] if "unhealthy" in item["claim"].lower())
+        self.assertNotEqual(wrong_claim["classification"], "confirmed_fact")
         self.assertNotIn("unhealthy", result["summary"].lower())
+        self.assertIn("healthy", result["summary"].lower())
         self.assertEqual(result["root_cause"], "Insufficient evidence to determine the root cause.")
 
     def test_response_composer_does_not_promote_single_source_cause(self):
