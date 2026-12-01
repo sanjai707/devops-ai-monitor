@@ -49,21 +49,6 @@ def compose_verified_response(result, facts, confidence, evidence_inventory=None
     result["fact_confidence"] = confidence["fact_confidence"]
     result["fact_confidence_explanation"] = confidence["fact_confidence_explanation"]
     result["evidence_facts"] = facts
-    if result["operator_context"]:
-        annotations = []
-        for item in result["operator_context"]:
-            source = item.get("source") or "unspecified source"
-            action = item.get("action") or "unspecified action"
-            outcome = item.get("result") or "outcome not recorded"
-            annotations.append(f"{source} reported {action} ({outcome})")
-        result["root_cause"] += (
-            " Operator annotation only (unverified; not independent Docker evidence): "
-            + "; ".join(annotations)
-            + "."
-        )
-    # Operator actions are preserved as explicitly unverified context.
-    # They can explain a possible timeline but are not independent Docker proof
-    # and must never raise root-cause confidence by themselves.
     result["operator_context"] = [
         {
             "evidence_id": item["id"],
@@ -80,6 +65,18 @@ def compose_verified_response(result, facts, confidence, evidence_inventory=None
         and item.get("status") == "collected"
         and isinstance(item.get("payload"), dict)
     ][:20]
+    if result["operator_context"]:
+        annotations = []
+        for item in result["operator_context"]:
+            source = item.get("source") or "unspecified source"
+            action = item.get("action") or "unspecified action"
+            outcome = item.get("result") or "outcome not recorded"
+            annotations.append(f"{source} reported {action} ({outcome})")
+        result["root_cause"] += (
+            " Operator annotation only (unverified; not independent Docker evidence): "
+            + "; ".join(annotations)
+            + "."
+        )
     result["investigation_quality"] = {
         **confidence,
         "verified_fact_count": len(confirmed),
