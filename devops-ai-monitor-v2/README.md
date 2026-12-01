@@ -41,8 +41,8 @@ directly from model prose:
    source types; otherwise the result remains insufficient.
 
 The response includes `evidence_facts` and an `investigation_quality` object
-so the UI and reviewers can inspect the extracted facts and the two confidence
-dimensions. This is a conservative verification layer, not general natural
+so API consumers and reviewers can inspect the extracted facts and the two
+confidence dimensions. This is a conservative verification layer, not general natural
 language entailment. Claims outside the explicitly checked signal families
 must not be interpreted as universally proven by an evidence ID.
 
