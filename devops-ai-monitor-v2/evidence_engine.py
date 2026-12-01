@@ -3,6 +3,7 @@ FIELD_ALLOWLIST = {
     "inspection": ("status", "running", "health_status", "health_failing_streak", "exit_code", "oom_killed", "restart_count", "started_at", "finished_at"),
     "metric": ("cpu_percent", "memory_percent", "memory_usage_bytes", "memory_limit_bytes", "restart_count", "health_status", "network_rx_bytes", "network_tx_bytes"),
     "docker_event": ("action",),
+    "log": ("line",),
     "incident": ("type", "severity", "title"),
 }
 
