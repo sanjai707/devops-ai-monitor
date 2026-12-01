@@ -65,18 +65,6 @@ def compose_verified_response(result, facts, confidence, evidence_inventory=None
         and item.get("status") == "collected"
         and isinstance(item.get("payload"), dict)
     ][:20]
-    if result["operator_context"]:
-        annotations = []
-        for item in result["operator_context"]:
-            source = item.get("source") or "unspecified source"
-            action = item.get("action") or "unspecified action"
-            outcome = item.get("result") or "outcome not recorded"
-            annotations.append(f"{source} reported {action} ({outcome})")
-        result["root_cause"] += (
-            " Operator annotation only (unverified; not independent Docker evidence): "
-            + "; ".join(annotations)
-            + "."
-        )
     result["investigation_quality"] = {
         **confidence,
         "verified_fact_count": len(confirmed),

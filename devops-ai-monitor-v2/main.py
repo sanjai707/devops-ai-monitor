@@ -23,6 +23,7 @@ from incident_manager import IncidentManager
 from monitor import DockerMonitor
 from evaluation import run_evaluation
 from providers import DockerProvider
+from providers.base import unconfigured_provider_status
 from telemetry import configure_telemetry, get_telemetry_status
 from followup_collector import (
     FOLLOWUP_ACTIONS,
@@ -423,21 +424,17 @@ def evidence_status():
 
 @app.get("/providers/status")
 def providers_status():
+    kubernetes_enabled = os.getenv(
+        "KUBERNETES_ENABLED", "false"
+    ).strip().lower() in ("1", "true", "yes", "on")
+    aws_enabled = os.getenv(
+        "AWS_ENABLED", "false"
+    ).strip().lower() in ("1", "true", "yes", "on")
     return {
         "providers": [
             docker_provider.status(),
-            {
-                "provider": "kubernetes",
-                "enabled": os.getenv("KUBERNETES_ENABLED", "false").strip().lower() in ("1","true","yes"),
-                "connected": False,
-                "error": "Provider not configured",
-            },
-            {
-                "provider": "aws",
-                "enabled": os.getenv("AWS_ENABLED", "false").strip().lower() in ("1","true","yes"),
-                "connected": False,
-                "error": "Provider not configured",
-            },
+            unconfigured_provider_status("kubernetes", kubernetes_enabled),
+            unconfigured_provider_status("aws", aws_enabled),
         ]
     }
 

@@ -198,6 +198,21 @@ export function InvestigationPanel({
                 <div className="summary-heading"><FileSearch size={15} /><span>Root-cause assessment</span></div>
                 <p>{result.root_cause}</p>
               </div>
+              {(result.operator_context || []).length > 0 && (
+                <div className="investigation-section">
+                  <h4>Unverified operator context</h4>
+                  <ul>
+                    {result.operator_context!.map((item) => (
+                      <li key={item.evidence_id}>
+                        {item.source || 'Unspecified source'} reported {item.action || 'an unspecified action'}
+                        {' '}({item.result || 'outcome not recorded'})
+                        {item.context ? ` — ${item.context}` : ''}
+                        <small>{item.evidence_id} · Not independently verified</small>
+                      </li>
+                    ))}
+                  </ul>
+                </div>
+              )}
               {result.confidence_explanation && <p className="confidence-explanation">{result.confidence_explanation}</p>}
               {result.what_happened && <div className="investigation-section"><h4>What happened</h4><p>{result.what_happened}</p></div>}
               {result.what_changed && <div className="investigation-section"><h4>Observed changes</h4><p>{result.what_changed}</p></div>}

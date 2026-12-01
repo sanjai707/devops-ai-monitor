@@ -108,6 +108,15 @@ export type InvestigationResult = {
     field: string
     value: string | number | boolean
   }>
+  operator_context?: Array<{
+    evidence_id: string
+    source: string | null
+    action: string | null
+    result: string | null
+    context: string | null
+    event_timestamp: string | null
+    verification_status: 'unverified_operator_annotation' | string
+  }>
   investigation_quality?: {
     fact_confidence: string
     fact_confidence_explanation: string

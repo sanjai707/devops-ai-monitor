@@ -16,6 +16,20 @@
 - SQLite is the local persistence and initial knowledge/telemetry store.
 - The frontend has no monitoring or incident-detection logic.
 
+## Provider contract evolution
+
+The production-platform integration branch introduces shared provider states,
+capability names, canonical resource identity, normalized resource records, and
+typed unsupported-operation errors in `providers/base.py`. Docker inventory
+and lookup use this contract while existing monitoring and container APIs
+remain unchanged.
+
+This is an incremental boundary, not a claim that all provider operations are
+implemented. Docker metrics, logs, events, and diagnostics still use their
+existing application paths. Kubernetes and AWS are not yet connected; enabling
+either without a configured connector is reported as `misconfigured`, while a
+disabled integration is reported as `disabled`.
+
 ## Baseline state
 
 - Docker Desktop and both Compose services were not available at the start of the quality gate.

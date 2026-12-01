@@ -12,7 +12,7 @@
 | 7 Evaluation | Tested / Partially verified | 30-case v3.0.0 deterministic validator gate passes; live Qwen outputs still require human review and root-cause accuracy remains unscored without adjudicated labels |
 | 8 Runbooks | Implemented / partially Verified | Knowledge category/search/versioning supports runbooks; specialized runbook library remains |
 | 9 Safe remediation | Implemented / safety-verified | Read-only allowlist and emergency disable implemented; no changing action executes |
-| 10 Multi-provider | Implemented / partially Verified | Docker provider interface live; Kubernetes/AWS remain unavailable external providers |
+| 10 Multi-provider | In progress | Shared capability/status/resource identity contract and Docker inventory adapter added; Kubernetes/AWS connectors and normalized metrics/events/logs remain to be implemented |
 | 11 Security | Implemented / partially Verified | Optional API key, restricted CORS, secret redaction, read-only socket mount and remediation disable; RBAC, MFA, TLS and secrets-manager integration are not implemented |
 | 12 Dashboard | Tested / Partially Verified | Typecheck/build and live browser desktop/narrow smoke checks passed with no console or failed-request errors; complete GUI mutation workflow remains unverified |
 | 13 Reliability testing | Tested / Partially Verified | 44 backend tests and live Docker/Ollama scenarios passed; two historical model investigations and one pre-fix follow-up reassessment remain recorded as failed |

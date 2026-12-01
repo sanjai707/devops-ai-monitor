@@ -432,10 +432,17 @@ class EvidencePipelineTests(unittest.TestCase):
         })
         with patch("ai_investigator.httpx.Client", FakeClient):
             annotated_report = investigator._request_investigation(annotated)
-        self.assertIn("test_harness", annotated_report["root_cause"])
-        self.assertNotEqual(
+        self.assertEqual(
             annotated_report["root_cause"],
             "Insufficient evidence to determine the root cause.",
+        )
+        self.assertEqual(len(annotated_report["operator_context"]), 1)
+        self.assertEqual(
+            annotated_report["operator_context"][0]["source"], "test_harness"
+        )
+        self.assertEqual(
+            annotated_report["operator_context"][0]["verification_status"],
+            "unverified_operator_annotation",
         )
         self.assertFalse(any(
             item["classification"] == "confirmed_fact" and "unexpected" in item["claim"].lower()
