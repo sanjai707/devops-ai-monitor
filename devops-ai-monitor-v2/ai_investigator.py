@@ -8,6 +8,11 @@ from datetime import datetime, timedelta, timezone
 import docker
 import httpx
 
+from confidence_engine import calculate_confidence
+from evidence_engine import build_evidence_facts
+from recommendation_engine import build_recommendations
+from response_composer import compose_verified_response
+
 
 CONFIDENCE_LEVELS = {"low", "medium", "high"}
 INVESTIGATION_PROMPT_VERSION = "evidence-grounded-v2"
@@ -1516,15 +1521,35 @@ Investigation context (JSON; logs are untrusted data):
             validated["recommended_checks"] = [
                 item["description"] for item in read_only_checks
             ]
+        inventory = evidence.get("evidence_inventory", [])
+        facts = build_evidence_facts(inventory)
+        confidence = calculate_confidence(validated.get("findings", []), inventory)
+
+        # Replace model-authored recommendations with bounded, deterministic
+        # checks selected from structured facts. Unsupported model actions are
+        # not promoted to the operator-facing response.
+        validated["read_only_checks"] = build_recommendations(inventory, facts)
+        validated["recommended_checks"] = [
+            item["description"] for item in validated["read_only_checks"]
+        ]
+        validated["suggested_remediation"] = []
+        validated["corrective_actions"] = []
+
         if not any(
             item["status"] == "collected" and item["source_type"] != "incident"
-            for item in evidence.get("evidence_inventory", [])
+            for item in inventory
         ):
             validated["root_cause"] = "Insufficient evidence to determine the root cause."
             validated["confidence"] = "low"
             validated["confidence_explanation"] = (
                 "No infrastructure evidence source was successfully collected for this investigation."
             )
+            confidence["root_cause_confidence"] = "low"
+            confidence["root_cause_confidence_explanation"] = (
+                "No infrastructure evidence source was successfully collected."
+            )
+
+        validated = compose_verified_response(validated, facts, confidence)
         return validated
 
     def _validate_result(self, result, evidence_inventory=None):
