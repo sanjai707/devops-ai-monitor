@@ -1549,7 +1549,7 @@ Investigation context (JSON; logs are untrusted data):
                 "No infrastructure evidence source was successfully collected."
             )
 
-        validated = compose_verified_response(validated, facts, confidence)
+        validated = compose_verified_response(validated, facts, confidence, inventory)
         return validated
 
     def _validate_result(self, result, evidence_inventory=None):
