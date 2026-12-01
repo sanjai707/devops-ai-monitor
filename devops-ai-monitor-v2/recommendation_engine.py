@@ -25,11 +25,17 @@ def build_recommendations(evidence_inventory, facts):
         checks.append(item)
 
     checks = []
-    oom = any(f["value"] is True for f in fields.get("oom_killed", [])) or any(str(f["value"]).casefold() == "oom" for f in fields.get("action", []))
+    inspection_oom_true = any(f["value"] is True for f in fields.get("oom_killed", []))
+    inspection_oom_false = any(f["value"] is False for f in fields.get("oom_killed", []))
+    oom_event = any(str(f["value"]).casefold() == "oom" for f in fields.get("action", []))
+    oom_conflict = inspection_oom_false and oom_event
+    oom = inspection_oom_true or (oom_event and not inspection_oom_false)
     unhealthy = any(str(f["value"]).casefold() == "unhealthy" for f in fields.get("health_status", []))
     codes = [f["value"] for f in fields.get("exit_code", [])]
     has_logs = bool(refs("line"))
-    if oom:
+    if oom_conflict:
+        add(checks, "Collect the surrounding Docker lifecycle events and reconcile the OOM event with the inspection snapshot.", "Docker inspection reports OOMKilled=false while a Docker OOM event is present; preserve the conflict until the event timeline and container identity are reconciled.", refs("oom_killed", "action"), "docker.container-events")
+    elif oom:
         add(checks, "Compare pre-termination memory samples with the configured container memory limit.", "Docker evidence records an OOM condition; memory trend and limit context are needed before recommending a capacity change.", refs("oom_killed", "action", "memory_percent", "memory_usage_bytes", "memory_limit_bytes"))
         if not has_logs:
             add(checks, "Collect timestamped container logs around termination.", "No collected log-line evidence is available to identify application activity before termination.", refs("oom_killed", "action"), "docker.container-logs")
