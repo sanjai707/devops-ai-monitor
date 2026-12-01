@@ -151,7 +151,8 @@ export function InvestigationPanel({
         <>
           <div className="investigation-meta">
             <StatusBadge value={investigation.status} />
-            {investigation.confidence && <span className={`confidence confidence-${investigation.confidence}`}>{investigation.confidence} confidence</span>}
+            {investigation.confidence && <span className={`confidence confidence-${investigation.confidence}`}>Root-cause confidence: {investigation.confidence}</span>}
+            {result?.fact_confidence && <span className={`confidence confidence-${result.fact_confidence}`}>Observed-fact confidence: {result.fact_confidence}</span>}
             <span className="meta-spacer" />
             <span>{investigation.model_name || 'Model pending'}</span>
             <span>{formatDate(investigation.investigated_at || investigation.updated_at)}</span>
@@ -189,17 +190,32 @@ export function InvestigationPanel({
           {result && (
             <div className="investigation-result">
               <div className="summary-box">
-                <div className="summary-heading"><BrainCircuit size={15} /><span>AI incident summary</span></div>
+                <div className="summary-heading"><BrainCircuit size={15} /><span>Verified incident summary</span></div>
                 <p>{result.summary}</p>
               </div>
 
               <div className="root-cause-box">
-                <div className="summary-heading"><FileSearch size={15} /><span>Probable cause · not confirmed</span></div>
+                <div className="summary-heading"><FileSearch size={15} /><span>Root-cause assessment</span></div>
                 <p>{result.root_cause}</p>
               </div>
               {result.confidence_explanation && <p className="confidence-explanation">{result.confidence_explanation}</p>}
               {result.what_happened && <div className="investigation-section"><h4>What happened</h4><p>{result.what_happened}</p></div>}
               {result.what_changed && <div className="investigation-section"><h4>Observed changes</h4><p>{result.what_changed}</p></div>}
+              {result.fact_confidence_explanation && <p className="confidence-explanation">Observed facts: {result.fact_confidence_explanation}</p>}
+
+              {(result.evidence_facts || []).length > 0 && (
+                <div className="investigation-section">
+                  <h4>Normalized evidence facts</h4>
+                  <ul className="evidence-fact-list">
+                    {result.evidence_facts!.slice(0, 30).map((fact, index) => (
+                      <li key={`${fact.evidence_id}-${fact.field}-${index}`}>
+                        <strong>{fact.field}</strong>: {String(fact.value)}
+                        <small>{fact.evidence_id} · {fact.source_type}</small>
+                      </li>
+                    ))}
+                  </ul>
+                </div>
+              )}
 
               {(result.findings || []).length > 0 && (
                 <div className="investigation-section">
