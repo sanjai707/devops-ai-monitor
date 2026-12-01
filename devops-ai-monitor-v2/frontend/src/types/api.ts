@@ -100,6 +100,24 @@ export type InvestigationResult = {
   what_happened?: string
   what_changed?: string
   confidence_explanation?: string
+  fact_confidence?: 'low' | 'medium' | 'high' | string
+  fact_confidence_explanation?: string
+  evidence_facts?: Array<{
+    evidence_id: string
+    source_type: string
+    field: string
+    value: string | number | boolean
+  }>
+  investigation_quality?: {
+    fact_confidence: string
+    fact_confidence_explanation: string
+    root_cause_confidence: string
+    root_cause_confidence_explanation: string
+    verified_fact_count: number
+    probable_explanation_count: number
+    evidence_fact_count: number
+    composer: string
+  }
   findings?: InvestigationFinding[]
   contradictory_evidence?: Array<{ claim: string; evidence_ids: string[] }>
   evidence_inventory?: InvestigationEvidence[]
