@@ -42,7 +42,7 @@ def build_recommendations(evidence_inventory, facts):
     if unhealthy:
         add(checks, "Inspect Docker health-check output and recent application logs.", "Docker reports an unhealthy status; failing probe output is needed to identify the failed check or dependency.", refs("health_status"), None if has_logs else "docker.container-logs")
     if 137 in codes and not oom:
-        add(checks, "Review Docker lifecycle events around the container FinishedAt timestamp.", "Exit code 137 is SIGKILL-compatible but does not identify the sender or prove OOM.", refs("exit_code", "oom_killed"), "docker.container-events")
+        add(checks, "Review Docker daemon events around the container FinishedAt timestamp.", "Exit code 137 is SIGKILL-compatible but does not identify the sender or prove OOM.", refs("exit_code", "oom_killed"), "docker.container-events")
         if not has_logs:
             add(checks, "Collect timestamped container logs near termination.", "No log lines were collected for the incident window.", refs("exit_code"), "docker.container-logs")
     if 143 in codes:
