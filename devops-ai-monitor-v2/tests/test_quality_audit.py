@@ -435,5 +435,67 @@ class QualityAuditTests(unittest.TestCase):
         ))
 
 
+    def test_matching_health_evidence_cannot_also_be_contradictory(self):
+        investigator = IncidentInvestigator.__new__(IncidentInvestigator)
+        inventory = [{
+            "id": "INS-001",
+            "source_type": "inspection",
+            "status": "collected",
+            "payload": {"status": "running", "health_status": "unhealthy"},
+        }]
+        result = investigator._validate_result({
+            "findings": [{
+                "claim": "The container health status is unhealthy.",
+                "classification": "confirmed_fact",
+                "supporting_evidence_ids": ["INS-001"],
+                # Simulate a model incorrectly repeating its supporting ID
+                # in the contradictory list.
+                "contradictory_evidence_ids": ["INS-001"],
+            }],
+        }, inventory)
+
+        finding = next(
+            item for item in result["findings"]
+            if item["claim"] == "The container health status is unhealthy."
+        )
+        self.assertEqual(finding["classification"], "confirmed_fact")
+        self.assertEqual(finding["supporting_evidence_ids"], ["INS-001"])
+        self.assertEqual(finding["contradictory_evidence_ids"], [])
+
+    def test_verified_oom_evidence_cannot_also_be_contradictory(self):
+        investigator = IncidentInvestigator.__new__(IncidentInvestigator)
+        inventory = [
+            {
+                "id": "INS-001",
+                "source_type": "inspection",
+                "status": "collected",
+                "payload": {"exit_code": 137, "oom_killed": True},
+            },
+            {
+                "id": "EVT-001",
+                "source_type": "docker_event",
+                "status": "collected",
+                "payload": {"action": "oom", "attributes": {"exitCode": "137"}},
+            },
+        ]
+        result = investigator._validate_result({
+            "findings": [{
+                "claim": "Docker confirmed the container was OOM-killed.",
+                "classification": "confirmed_fact",
+                "supporting_evidence_ids": ["INS-001", "EVT-001"],
+                "contradictory_evidence_ids": ["INS-001", "EVT-001"],
+            }],
+        }, inventory)
+
+        finding = next(
+            item for item in result["findings"]
+            if item["claim"] == "Docker confirmed the container was OOM-killed."
+        )
+        self.assertEqual(finding["classification"], "confirmed_fact")
+        self.assertEqual(
+            finding["supporting_evidence_ids"], ["INS-001", "EVT-001"]
+        )
+        self.assertEqual(finding["contradictory_evidence_ids"], [])
+
 if __name__ == "__main__":
     unittest.main()
