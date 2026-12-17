@@ -1,3 +1,4 @@
+import hmac
 import os
 from contextlib import asynccontextmanager
 from datetime import datetime, timedelta, timezone
@@ -98,10 +99,18 @@ app.add_middleware(
 async def optional_api_key_middleware(request, call_next):
     api_key = os.getenv("API_KEY", "").strip()
     if api_key:
-        protected = request.method in ("POST", "PUT") or request.url.path.startswith(
-            "/knowledge"
+        path = request.url.path
+        protected = (
+            request.method in ("POST", "PUT")
+            or path.startswith("/knowledge")
+            or (request.method == "GET" and (
+                path.startswith("/containers/") and path.endswith("/logs")
+                or path.startswith("/incidents")
+                or path.startswith("/feedback")
+            ))
         )
-        if protected and request.headers.get("x-api-key") != api_key:
+        supplied_key = request.headers.get("x-api-key", "")
+        if protected and not hmac.compare_digest(supplied_key, api_key):
             return JSONResponse(
                 status_code=401,
                 content={"detail": "A valid X-API-Key is required"},
@@ -1023,7 +1032,7 @@ def container_logs(
     try:
         container = get_container_or_404(client, container_id)
         logs = container.logs(tail=tail, timestamps=True).decode("utf-8", errors="replace")
-        return {"container": container.name, "tail": tail, "logs": logs}
+        return {"container": container.name, "tail": tail, "logs": redact_log_secrets(logs)}
     finally:
         client.close()
 

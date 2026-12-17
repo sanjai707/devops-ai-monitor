@@ -12,7 +12,7 @@ from unittest.mock import patch
 from fastapi.testclient import TestClient
 
 import database as database_module
-from ai_investigator import IncidentInvestigator
+from ai_investigator import IncidentInvestigator, redact_log_secrets
 from database import IncidentDatabase
 from evaluation import run_evaluation
 from incident_manager import IncidentManager
@@ -307,6 +307,14 @@ class QualityAuditTests(unittest.TestCase):
                             json={"action_id": "docker.inspect-container", "container_id": "audit"},
                         )
                         self.assertIn(remediation.status_code, (503, 404))
+                        protected_feedback = client.get("/feedback")
+                        self.assertEqual(protected_feedback.status_code, 401)
+                        protected_feedback_with_key = client.get(
+                            "/feedback", headers={"X-API-Key": "audit-secret"}
+                        )
+                        self.assertEqual(protected_feedback_with_key.status_code, 200)
+                        protected_logs = client.get("/containers/audit/logs")
+                        self.assertEqual(protected_logs.status_code, 401)
                         health = client.get("/health")
                         self.assertEqual(health.status_code, 200)
             finally:
@@ -524,4 +532,10 @@ if __name__ == "__main__":
             hits = db.search_knowledge(query, approved_only=True)
             self.assertEqual(len(hits), 1)
             self.assertEqual(hits[0]["title"], "High CPU usage on app")
+    def test_direct_log_redaction_removes_secret_values(self):
+        raw = "password=super-secret token=abc123"
+        redacted = redact_log_secrets(raw)
+        self.assertNotIn("super-secret", redacted)
+        self.assertNotIn("abc123", redacted)
+        self.assertIn("[REDACTED]", redacted)
 
