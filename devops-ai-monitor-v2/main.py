@@ -23,6 +23,7 @@ from incident_manager import IncidentManager
 from monitor import DockerMonitor
 from evaluation import run_evaluation
 from providers import DockerProvider
+from provider_registry import ProviderRegistry
 from providers.base import unconfigured_provider_status
 from telemetry import configure_telemetry, get_telemetry_status
 from followup_collector import (
@@ -50,6 +51,7 @@ docker_monitor = DockerMonitor(
 )
 docker_event_collector = DockerEventCollector(incident_database)
 docker_provider = DockerProvider()
+provider_registry = ProviderRegistry([docker_provider])
 
 
 @asynccontextmanager
@@ -432,7 +434,7 @@ def providers_status():
     ).strip().lower() in ("1", "true", "yes", "on")
     return {
         "providers": [
-            docker_provider.status(),
+            *provider_registry.statuses(),
             unconfigured_provider_status("kubernetes", kubernetes_enabled),
             unconfigured_provider_status("aws", aws_enabled),
         ]
