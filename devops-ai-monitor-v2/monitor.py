@@ -216,6 +216,10 @@ class DockerMonitor:
                     "restart_count": restart_count,
                 }
 
+            # Drop baselines for containers no longer present in inventory.
+            for stale_id in set(self.baseline) - current_ids:
+                self.baseline.pop(stale_id, None)
+
             self.status["containers_observed"] = len(current_ids)
             self.status["poll_count"] += 1
             self.status["last_poll_at"] = datetime.now(timezone.utc).strftime(
