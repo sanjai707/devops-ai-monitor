@@ -24,7 +24,11 @@ export function usePolling<T>(
     let timeout: ReturnType<typeof setTimeout> | undefined
     const controller = new AbortController()
 
+    let inFlight = false
+
     const poll = async () => {
+      if (cancelled || document.hidden || inFlight) return
+      inFlight = true
       try {
         const result = await loader(controller.signal)
         if (!cancelled) {
@@ -37,18 +41,30 @@ export function usePolling<T>(
           setError(pollError instanceof Error ? pollError.message : 'Unable to load data')
         }
       } finally {
+        inFlight = false
         if (!cancelled) {
           setLoading(false)
-          timeout = setTimeout(poll, intervalMs)
+          if (!document.hidden) timeout = setTimeout(poll, intervalMs)
         }
       }
     }
+
+    const onVisibilityChange = () => {
+      if (document.hidden) {
+        if (timeout) clearTimeout(timeout)
+        timeout = undefined
+      } else {
+        void poll()
+      }
+    }
+    document.addEventListener('visibilitychange', onVisibilityChange)
 
     setLoading((current) => current && data === null)
     void poll()
 
     return () => {
       cancelled = true
+      document.removeEventListener('visibilitychange', onVisibilityChange)
       controller.abort()
       if (timeout) clearTimeout(timeout)
     }

@@ -30,7 +30,6 @@ import { useMetrics } from './hooks/useMetrics'
 import { usePolling } from './hooks/usePolling'
 import { api } from './services/api'
 import type {
-  ContainerDiagnostics,
   Investigation,
   MetricHistoryResponse,
   FollowupActionId,
@@ -47,7 +46,7 @@ const navigation = [
 
 export default function App() {
   const loadHealth = useCallback((signal: AbortSignal) => api.health(signal), [])
-  const loadContainers = useCallback((signal: AbortSignal) => api.containers(signal), [])
+  const loadContainers = useCallback((signal: AbortSignal) => api.containerOverview(signal), [])
   const loadMonitor = useCallback((signal: AbortSignal) => api.monitorStatus(signal), [])
   const loadIncidents = useCallback((signal: AbortSignal) => api.incidents(signal), [])
   const loadInvestigations = useCallback((signal: AbortSignal) => api.investigations(signal), [])
@@ -62,26 +61,21 @@ export default function App() {
   const queueState = usePolling(loadInvestigationStatus, 5_000)
   const knowledgeState = usePolling(loadKnowledge, 15_000)
 
-  const containers = containersState.data || []
+  const containers = containersState.data?.containers || []
   const incidents = incidentsState.data || []
   const investigations = investigationsState.data || []
   const runningContainers = containers.filter((container) => container.status.toLowerCase() === 'running')
   const containerKey = containers.map((container) => `${container.id}:${container.status}`).join('|')
-  const metricState = useMetrics(containers, containerKey)
-
-  const diagnosticsLoader = useCallback(async (signal: AbortSignal) => {
-    const records = await Promise.all(
-      containers.map(async (container) => {
-        try {
-          return [container.id, await api.diagnostics(container.id, signal)] as const
-        } catch {
-          return [container.id, null] as const
-        }
-      }),
-    )
-    return Object.fromEntries(records) as Record<string, ContainerDiagnostics | null>
-  }, [containerKey])
-  const diagnosticsState = usePolling(diagnosticsLoader, 10_000, [containerKey])
+  const metricState = useMetrics(
+    containers,
+    containerKey,
+    containersState.data?.metrics || {},
+    containersState.lastUpdated,
+  )
+  const diagnosticsState = {
+    data: containersState.data?.diagnostics || {},
+    error: containersState.error,
+  }
 
   const [selectedContainerId, setSelectedContainerId] = useState<string | null>(null)
   const [selectedIncidentId, setSelectedIncidentId] = useState<number | null>(null)

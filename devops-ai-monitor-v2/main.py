@@ -367,6 +367,51 @@ def list_containers(all: bool = Query(default=True, description="Include stopped
     finally:
         client.close()
 
+@app.get("/containers/overview")
+def container_overview():
+    """Return a single inventory, diagnostics, and metrics snapshot for the dashboard."""
+    client = docker_client()
+    try:
+        containers = client.containers.list(all=True)
+        inventory = []
+        diagnostics = {}
+        metrics = {}
+        for container in containers:
+            try:
+                container.reload()
+            except docker.errors.APIError:
+                # Containers can disappear between listing and inspection.
+                continue
+
+            container_id = container.short_id
+            inventory.append({
+                "id": container_id,
+                "name": container.name,
+                "image": container_image_name(container),
+                "status": container.status,
+            })
+            try:
+                diagnostics[container_id] = diagnostic_snapshot(container)
+            except docker.errors.APIError:
+                diagnostics[container_id] = None
+
+            if container.status == "running":
+                try:
+                    metrics[container_id] = container_metrics(container)
+                except HTTPException:
+                    metrics[container_id] = None
+            else:
+                metrics[container_id] = None
+
+        return {
+            "containers": inventory,
+            "diagnostics": diagnostics,
+            "metrics": metrics,
+        }
+    finally:
+        client.close()
+
+
 @app.get("/containers/{container_id}/diagnostics")
 def container_diagnostics(container_id: str):
     """Return Docker state metadata without changing the container."""
