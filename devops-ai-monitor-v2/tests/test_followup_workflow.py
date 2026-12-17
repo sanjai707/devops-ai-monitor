@@ -404,13 +404,13 @@ class FollowupWorkflowTests(unittest.TestCase):
             def __init__(self, *args, **kwargs):
                 pass
 
-            def __enter__(self):
+            async def __aenter__(self):
                 return self
 
-            def __exit__(self, *args):
+            async def __aexit__(self, *args):
                 return False
 
-            def post(self, url, json, **kwargs):
+            async def post(self, url, json, **kwargs):
                 sent_payloads.append(json)
                 return FakeOllamaResponse()
 
@@ -423,7 +423,7 @@ class FollowupWorkflowTests(unittest.TestCase):
                     main_module = importlib.import_module("main")
             main_module.docker_client = lambda: fake_client
             client = TestClient(main_module.app)
-            with patch.object(main_module.httpx, "Client", FakeOllamaHTTPClient):
+            with patch.object(main_module.httpx, "AsyncClient", FakeOllamaHTTPClient):
                 response = client.post(
                     "/analyze",
                     json={"container_id": "container-full-id", "tail": 1000},
