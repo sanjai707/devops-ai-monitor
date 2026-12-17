@@ -20,6 +20,21 @@ HOP_BY_HOP_HEADERS = {
 }
 
 
+
+
+def build_proxy_headers(incoming_headers):
+    """Filter hop-by-hop headers and inject backend credentials server-side."""
+    headers = {
+        key: value
+        for key, value in incoming_headers
+        if key.lower() not in HOP_BY_HOP_HEADERS
+        and key.lower() not in {"host", "content-length"}
+    }
+    if BACKEND_API_KEY:
+        # Never expose the backend key in Vite bundles or trust client-supplied keys.
+        headers["X-API-Key"] = BACKEND_API_KEY
+    return headers
+
 class DashboardHandler(SimpleHTTPRequestHandler):
     def __init__(self, *args, **kwargs):
         super().__init__(*args, directory=STATIC_DIR, **kwargs)
@@ -64,15 +79,7 @@ class DashboardHandler(SimpleHTTPRequestHandler):
 
         content_length = int(self.headers.get("Content-Length", "0"))
         body = self.rfile.read(content_length) if content_length else None
-        headers = {
-            key: value
-            for key, value in self.headers.items()
-            if key.lower() not in HOP_BY_HOP_HEADERS
-            and key.lower() not in {"host", "content-length"}
-        }
-        if BACKEND_API_KEY:
-            # Inject credentials server-side; never expose the backend key in Vite bundles.
-            headers["X-API-Key"] = BACKEND_API_KEY
+        headers = build_proxy_headers(self.headers.items())
         request = Request(target_url, data=body, headers=headers, method=self.command)
 
         try:
