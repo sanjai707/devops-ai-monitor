@@ -53,4 +53,3 @@ class EvaluationCliTests(unittest.TestCase):
             self.assertEqual(json.loads(output.read_text(encoding="utf-8")), report)
 
 
-if(!test.includes("class EvaluationCliTests")){}
