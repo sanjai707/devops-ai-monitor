@@ -14,6 +14,7 @@ from fastapi.testclient import TestClient
 import database as database_module
 from ai_investigator import IncidentInvestigator, redact_log_secrets
 from database import IncidentDatabase
+from metrics_utils import calculate_docker_metrics
 from evaluation import run_evaluation
 from incident_manager import IncidentManager
 
@@ -540,4 +541,32 @@ if __name__ == "__main__":
         self.assertNotIn("super-secret", redacted)
         self.assertNotIn("abc123", redacted)
         self.assertIn("[REDACTED]", redacted)
+    def test_shared_docker_metrics_calculation(self):
+        stats = {
+            "cpu_stats": {
+                "cpu_usage": {"total_usage": 150},
+                "system_cpu_usage": 300,
+                "online_cpus": 2,
+            },
+            "precpu_stats": {
+                "cpu_usage": {"total_usage": 100},
+                "system_cpu_usage": 200,
+            },
+            "memory_stats": {
+                "usage": 1000,
+                "stats": {"cache": 100},
+                "limit": 1800,
+            },
+            "networks": {
+                "eth0": {"rx_bytes": 100, "tx_bytes": 200},
+                "eth1": {"rx_bytes": 20, "tx_bytes": 20},
+            },
+        }
+        metrics = calculate_docker_metrics(stats)
+        self.assertEqual(metrics["cpu_percent"], 100.0)
+        self.assertEqual(metrics["memory_usage_bytes"], 900)
+        self.assertEqual(metrics["memory_limit_bytes"], 1800)
+        self.assertEqual(metrics["memory_percent"], 50.0)
+        self.assertEqual(metrics["network_rx_bytes"], 120)
+        self.assertEqual(metrics["network_tx_bytes"], 220)
 

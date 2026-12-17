@@ -9,6 +9,7 @@ import docker
 import httpx
 
 from confidence_engine import calculate_confidence
+from metrics_utils import calculate_docker_metrics
 from evidence_engine import build_evidence_facts
 from recommendation_engine import build_recommendations
 from response_composer import compose_verified_response
@@ -1087,45 +1088,7 @@ class IncidentInvestigator:
         }
 
     def _metrics(self, stats):
-        cpu_stats = stats.get("cpu_stats", {})
-        precpu_stats = stats.get("precpu_stats", {})
-        cpu_usage = cpu_stats.get("cpu_usage", {})
-        precpu_usage = precpu_stats.get("cpu_usage", {})
-        cpu_delta = cpu_usage.get("total_usage", 0) - precpu_usage.get("total_usage", 0)
-        system_delta = (
-            cpu_stats.get("system_cpu_usage", 0)
-            - precpu_stats.get("system_cpu_usage", 0)
-        )
-        online_cpus = (
-            cpu_stats.get("online_cpus")
-            or len(cpu_usage.get("percpu_usage") or [])
-            or 1
-        )
-        cpu_percent = (
-            (cpu_delta / system_delta) * online_cpus * 100.0
-            if cpu_delta > 0 and system_delta > 0
-            else 0.0
-        )
-        memory = stats.get("memory_stats", {})
-        memory_usage = memory.get("usage", 0)
-        cache = memory.get("stats", {}).get("cache", 0)
-        memory_usage = max(0, memory_usage - cache)
-        memory_limit = memory.get("limit", 0)
-        networks = stats.get("networks", {}) or {}
-        return {
-            "cpu_percent": round(cpu_percent, 2),
-            "memory_usage_bytes": memory_usage,
-            "memory_limit_bytes": memory_limit,
-            "memory_percent": round(
-                memory_usage / memory_limit * 100.0 if memory_limit else 0.0, 2
-            ),
-            "network_rx_bytes": sum(
-                item.get("rx_bytes", 0) for item in networks.values()
-            ),
-            "network_tx_bytes": sum(
-                item.get("tx_bytes", 0) for item in networks.values()
-            ),
-        }
+        return calculate_docker_metrics(stats)
 
     def _request_investigation(self, evidence):
         model_context = {

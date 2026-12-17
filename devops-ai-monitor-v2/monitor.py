@@ -9,6 +9,7 @@ import docker
 from telemetry import record_container_observation
 
 from incident_manager import IncidentManager
+from metrics_utils import calculate_docker_metrics
 from thresholds import (
     CPU_WARNING_PERCENT,
     CPU_CRITICAL_PERCENT,
@@ -288,22 +289,12 @@ class DockerMonitor:
             )
 
     def _cpu_percent(self, stats):
-        cpu_stats = stats.get("cpu_stats", {})
-        precpu_stats = stats.get("precpu_stats", {})
-        cpu_usage = cpu_stats.get("cpu_usage", {})
-        precpu_usage = precpu_stats.get("cpu_usage", {})
-        cpu_delta = cpu_usage.get("total_usage", 0) - precpu_usage.get("total_usage", 0)
-        system_delta = cpu_stats.get("system_cpu_usage", 0) - precpu_stats.get("system_cpu_usage", 0)
-        online_cpus = cpu_stats.get("online_cpus") or len(cpu_usage.get("percpu_usage") or []) or 1
-        if cpu_delta > 0 and system_delta > 0:
-            return round((cpu_delta / system_delta) * online_cpus * 100.0, 2)
-        return 0.0
+        return calculate_docker_metrics(stats)["cpu_percent"]
 
     def _memory(self, stats):
-        memory_stats = stats.get("memory_stats", {})
-        usage = memory_stats.get("usage", 0)
-        cache = memory_stats.get("stats", {}).get("cache", 0)
-        usage = max(0, usage - cache)
-        limit = memory_stats.get("limit", 0)
-        percent = round((usage / limit * 100.0) if limit else 0.0, 2)
-        return usage, limit, percent
+        metrics = calculate_docker_metrics(stats)
+        return (
+            metrics["memory_usage_bytes"],
+            metrics["memory_limit_bytes"],
+            metrics["memory_percent"],
+        )
