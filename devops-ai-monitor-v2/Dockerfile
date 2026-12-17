@@ -5,12 +5,21 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
 
 WORKDIR /app
 COPY requirements.txt .
-RUN pip install --no-cache-dir -r requirements.txt
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends gosu passwd \
+    && rm -rf /var/lib/apt/lists/* \
+    && pip install --no-cache-dir -r requirements.txt \
+    && useradd --uid 10001 --create-home --shell /usr/sbin/nologin appuser
 
 COPY main.py monitor.py incident_manager.py database.py thresholds.py ai_investigator.py docker_event_collector.py followup_collector.py evaluation.py telemetry.py provider_registry.py metrics_utils.py ./
 COPY evaluation ./evaluation
 COPY providers ./providers
 COPY models ./models
-EXPOSE 8000
+COPY docker-entrypoint.sh ./
+RUN chmod 755 ./docker-entrypoint.sh \
+    && mkdir -p /data /app/data \
+    && chown appuser:appuser /data /app/data
 
+EXPOSE 8000
+ENTRYPOINT ["./docker-entrypoint.sh"]
 CMD ["uvicorn", "main:app", "--host", "0.0.0.0", "--port", "8000"]

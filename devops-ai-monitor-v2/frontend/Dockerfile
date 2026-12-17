@@ -12,6 +12,8 @@ WORKDIR /app/frontend
 COPY serve.py ./
 COPY --from=frontend-builder /app/dist ./dist
 
+USER 10001:10001
+
 EXPOSE 3000
 
 CMD ["python", "serve.py"]
