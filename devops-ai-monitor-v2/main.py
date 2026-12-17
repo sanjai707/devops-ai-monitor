@@ -1,4 +1,6 @@
+import asyncio
 import hmac
+import logging
 import os
 from contextlib import asynccontextmanager
 from datetime import datetime, timedelta, timezone
@@ -55,14 +57,35 @@ docker_provider = DockerProvider()
 provider_registry = ProviderRegistry([docker_provider])
 
 
+logger = logging.getLogger(__name__)
+
+
+async def evidence_retention_loop():
+    interval_seconds = max(
+        30, int(os.getenv("EVIDENCE_RETENTION_CLEANUP_INTERVAL_SECONDS", "300"))
+    )
+    while True:
+        try:
+            await asyncio.to_thread(incident_database.cleanup_evidence)
+        except Exception as exc:
+            logger.warning("Evidence retention cleanup failed (%s)", type(exc).__name__)
+        await asyncio.sleep(interval_seconds)
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     incident_investigator.start()
     docker_monitor.start()
     docker_event_collector.start()
+    retention_task = asyncio.create_task(evidence_retention_loop())
     try:
         yield
     finally:
+        retention_task.cancel()
+        try:
+            await retention_task
+        except asyncio.CancelledError:
+            pass
         docker_monitor.stop()
         docker_event_collector.stop()
         incident_investigator.stop()

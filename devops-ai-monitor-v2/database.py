@@ -601,7 +601,6 @@ class IncidentDatabase:
                     event["action"], json.dumps(event.get("attributes", {})),
                 ),
             )
-            self._cleanup_evidence(connection)
             return cursor.rowcount == 1
 
     def record_metric_sample(self, sample):
@@ -1287,6 +1286,11 @@ class IncidentDatabase:
             item["report"] = json.loads(item.pop("report_json"))
             runs.append(item)
         return runs
+
+    def cleanup_evidence(self):
+        """Run the retention and row-count cleanup as a scheduled maintenance task."""
+        with self.lock, self.connect() as connection:
+            self._cleanup_evidence(connection)
 
     def _cleanup_evidence(self, connection):
         now = datetime.now(timezone.utc)

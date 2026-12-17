@@ -96,9 +96,11 @@ class QualityAuditTests(unittest.TestCase):
                     "action": "die",
                     "attributes": {},
                 })
+                # Retention is now explicit maintenance, not per-write work.
+                db.cleanup_evidence()
             db.record_metric_sample({
                 "container_id": "new", "container_name": "new",
-                "observed_at": "2026-11-23T12:00:00Z",
+                "observed_at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
                 "cpu_percent": 2, "memory_usage_bytes": 2,
                 "memory_limit_bytes": 100, "memory_percent": 2,
                 "network_rx_bytes": 2, "network_tx_bytes": 2,
