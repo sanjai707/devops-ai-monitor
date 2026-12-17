@@ -188,26 +188,17 @@ class DockerMonitor:
             )
             return
 
-        cpu = self._cpu_percent(stats)
-        memory_usage, memory_limit, memory_percent = self._memory(stats)
-        networks = stats.get("networks", {}) or {}
+        metrics = calculate_docker_metrics(stats)
+        cpu = metrics["cpu_percent"]
+        memory_usage = metrics["memory_usage_bytes"]
+        memory_limit = metrics["memory_limit_bytes"]
+        memory_percent = metrics["memory_percent"]
         self._record_metric_sample(
             container,
             "running",
             restart_count,
             health_status,
-            {
-                "cpu_percent": cpu,
-                "memory_usage_bytes": memory_usage,
-                "memory_limit_bytes": memory_limit,
-                "memory_percent": memory_percent,
-                "network_rx_bytes": sum(
-                    item.get("rx_bytes", 0) for item in networks.values()
-                ),
-                "network_tx_bytes": sum(
-                    item.get("tx_bytes", 0) for item in networks.values()
-                ),
-            },
+            metrics,
         )
 
         cpu_warning = f"{container_id}:cpu_warning"
