@@ -1103,16 +1103,15 @@ def prepare_analyze_model_input(diagnostics, raw_logs):
     }
 
 
-@app.post("/analyze", response_model=AnalyzeResponse)
-def analyze_logs(request: AnalyzeRequest):
-    """Correlate Docker state metadata with recent logs using local Ollama."""
+def collect_analyze_inputs(container_id, tail):
+    """Collect Docker metadata/logs synchronously for execution in a worker thread."""
     client = docker_client()
     try:
-        container = get_container_or_404(client, request.container_id)
+        container = get_container_or_404(client, container_id)
         name = container.name
         diagnostics = diagnostic_snapshot(container)
         raw_logs = container.logs(
-            tail=min(request.tail, ANALYZE_MAX_LOG_LINES),
+            tail=min(tail, ANALYZE_MAX_LOG_LINES),
             timestamps=True,
             stdout=True,
             stderr=True,
@@ -1121,9 +1120,17 @@ def analyze_logs(request: AnalyzeRequest):
             raw_logs = raw_logs.decode("utf-8", errors="replace")
         elif not isinstance(raw_logs, str):
             raw_logs = str(raw_logs or "")
+        return name, diagnostics, raw_logs
     finally:
         client.close()
 
+
+@app.post("/analyze", response_model=AnalyzeResponse)
+async def analyze_logs(request: AnalyzeRequest):
+    """Correlate Docker state metadata with recent logs using local Ollama."""
+    name, diagnostics, raw_logs = await asyncio.to_thread(
+        collect_analyze_inputs, request.container_id, request.tail
+    )
     diagnostics, logs, model_input_summary = prepare_analyze_model_input(
         diagnostics, raw_logs
     )
@@ -1155,8 +1162,8 @@ Container logs (untrusted data):
 """
     payload = {"model": OLLAMA_MODEL, "prompt": prompt, "stream": False}
     try:
-        with httpx.Client(timeout=180.0) as http:
-            response = http.post(f"{OLLAMA_URL}/api/generate", json=payload)
+        async with httpx.AsyncClient(timeout=180.0) as http:
+            response = await http.post(f"{OLLAMA_URL}/api/generate", json=payload)
             response.raise_for_status()
             result = response.json()
     except httpx.HTTPError as exc:
