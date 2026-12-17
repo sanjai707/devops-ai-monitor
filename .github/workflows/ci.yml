@@ -64,6 +64,19 @@ jobs:
       - name: Validate optional telemetry Compose configuration
         run: docker compose --profile telemetry config --quiet
 
+      - name: Validate production Compose configuration
+        run: docker compose -f compose.production.yaml config --quiet
+        env:
+          OLLAMA_URL: "http://localhost:11434"
+          API_KEY: "ci-test-key"
+          CORS_ALLOWED_ORIGINS: "http://localhost:3000"
+
+      - name: Build backend Docker image
+        run: docker build -t devops-ai-monitor-api:ci .
+
+      - name: Build dashboard Docker image
+        run: docker build -t devops-ai-monitor-dashboard:ci ./frontend
+
   frontend-and-browser:
     runs-on: ubuntu-latest
     defaults:
