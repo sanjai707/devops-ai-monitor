@@ -5,7 +5,7 @@ import sqlite3
 import threading
 from datetime import datetime, timezone
 
-DB_PATH = os.getenv("INCIDENT_DB_PATH", "/data/incidents.db")
+DB_PATH = os.getenv("INCIDENT_DB_PATH", os.path.join(os.path.dirname(__file__), "data", "incidents.db"))
 
 
 class IncidentConnection(sqlite3.Connection):
@@ -22,9 +22,14 @@ class IncidentConnection(sqlite3.Connection):
 
 
 class IncidentDatabase:
-    def __init__(self, path=DB_PATH):
-        self.path = path
-        parent = os.path.dirname(path)
+    def __init__(self, path=None):
+        # Resolve environment configuration at instance creation time so tests
+        # and deployments can select an isolated database path after import.
+        self.path = path or os.getenv(
+            "INCIDENT_DB_PATH",
+            os.path.join(os.path.dirname(__file__), "data", "incidents.db"),
+        )
+        parent = os.path.dirname(self.path)
         if parent:
             os.makedirs(parent, exist_ok=True)
         self.lock = threading.RLock()
@@ -40,11 +45,14 @@ class IncidentDatabase:
         connection.row_factory = sqlite3.Row
         connection.execute("PRAGMA foreign_keys = ON")
         connection.execute("PRAGMA busy_timeout = 10000")
-        connection.execute("PRAGMA journal_mode = WAL")
+
         return connection
 
     def initialize(self):
         with self.lock, self.connect() as connection:
+            # Journal mode is persistent for the database file; set it once
+            # during initialization instead of repeating it on every connection.
+            connection.execute("PRAGMA journal_mode = WAL")
             connection.execute(
                 """
                 CREATE TABLE IF NOT EXISTS incidents (

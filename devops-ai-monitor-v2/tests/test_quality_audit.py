@@ -499,6 +499,14 @@ class QualityAuditTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+    def test_database_path_is_resolved_from_environment_at_instance_creation(self):
+        with tempfile.TemporaryDirectory() as directory:
+            expected = str(Path(directory) / "isolated.db")
+            with patch.dict(os.environ, {"INCIDENT_DB_PATH": expected}):
+                db = IncidentDatabase()
+            self.assertEqual(db.path, expected)
+
     def test_knowledge_search_matches_tokens_from_investigation_query(self):
         with tempfile.TemporaryDirectory() as directory:
             db = IncidentDatabase(str(Path(directory) / "token-search.db"))
