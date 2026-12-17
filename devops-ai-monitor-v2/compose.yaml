@@ -1,4 +1,29 @@
 services:
+  docker-socket-proxy:
+    image: lscr.io/linuxserver/socket-proxy:3.4.9-r0-ls109
+    environment:
+      CONTAINERS: "1"
+      ALLOW_LOGS: "1"
+      ALLOW_ARCHIVE: "0"
+      ALLOW_CHANGES: "0"
+      ALLOW_EXPORT: "0"
+      ALLOW_TOP: "0"
+      ALLOW_START: "0"
+      ALLOW_STOP: "0"
+      ALLOW_RESTARTS: "0"
+      ALLOW_PAUSE: "0"
+      ALLOW_UNPAUSE: "0"
+      EVENTS: "1"
+      PING: "1"
+      VERSION: "1"
+      POST: "0"
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+    read_only: true
+    tmpfs:
+      - /run:rw,mode=1777
+    restart: unless-stopped
+
   devops-ai-monitor:
     build: .
     container_name: devops-ai-monitor
@@ -9,11 +34,14 @@ services:
       OLLAMA_MODEL: "qwen2.5:3b"
       LOG_TAIL_DEFAULT: "150"
       MONITOR_POLL_INTERVAL_SECONDS: "10"
+      MONITOR_STATS_MAX_WORKERS: "${MONITOR_STATS_MAX_WORKERS:-4}"
+      EVIDENCE_RETENTION_CLEANUP_INTERVAL_SECONDS: "${EVIDENCE_RETENTION_CLEANUP_INTERVAL_SECONDS:-300}"
       CPU_WARNING_PERCENT: "80"
       CPU_CRITICAL_PERCENT: "95"
       MEMORY_WARNING_PERCENT: "85"
       MEMORY_CRITICAL_PERCENT: "95"
       INCIDENT_DB_PATH: "/data/incidents.db"
+      DOCKER_HOST: "tcp://docker-socket-proxy:2375"
       INVESTIGATION_MAX_ATTEMPTS: "2"
       INVESTIGATION_RETRY_COOLDOWN_SECONDS: "60"
       INVESTIGATION_TIMEOUT_SECONDS: "180"
@@ -23,17 +51,18 @@ services:
       CORS_ALLOWED_ORIGINS: "http://127.0.0.1:3000,http://localhost:3000"
       KUBERNETES_ENABLED: "false"
       AWS_ENABLED: "false"
-      API_KEY: ""
+      API_KEY: "${API_KEY:-}"
       OTEL_ENABLED: "${OTEL_ENABLED:-false}"
       OTEL_EXPORTER_OTLP_ENDPOINT: "http://otel-collector:4318"
       OTEL_SERVICE_NAME: "devops-ai-monitor-api"
       OTEL_DEPLOYMENT_ENVIRONMENT: "local"
       OTEL_SEMCONV_STABILITY_OPT_IN: "http"
     volumes:
-      # Docker Engine API socket. The app code only calls read operations,
-      # but access to this socket is powerful; keep the API bound to localhost.
-      - /var/run/docker.sock:/var/run/docker.sock:ro
+      # Docker Engine access is routed through the read-only socket proxy.
       - monitor-data:/data
+    depends_on:
+      docker-socket-proxy:
+        condition: service_started
     restart: unless-stopped
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health', timeout=3).read()"]
@@ -55,6 +84,7 @@ services:
       - "127.0.0.1:3000:3000"
     environment:
       BACKEND_API_URL: "http://devops-ai-monitor:8000"
+      BACKEND_API_KEY: "${API_KEY:-}"
     depends_on:
       - devops-ai-monitor
     restart: unless-stopped

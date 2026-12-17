@@ -12,8 +12,9 @@ from unittest.mock import patch
 from fastapi.testclient import TestClient
 
 import database as database_module
-from ai_investigator import IncidentInvestigator
+from ai_investigator import IncidentInvestigator, redact_log_secrets
 from database import IncidentDatabase
+from metrics_utils import calculate_docker_metrics
 from evaluation import run_evaluation
 from incident_manager import IncidentManager
 
@@ -96,9 +97,11 @@ class QualityAuditTests(unittest.TestCase):
                     "action": "die",
                     "attributes": {},
                 })
+                # Retention is now explicit maintenance, not per-write work.
+                db.cleanup_evidence()
             db.record_metric_sample({
                 "container_id": "new", "container_name": "new",
-                "observed_at": "2026-11-23T12:00:00Z",
+                "observed_at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
                 "cpu_percent": 2, "memory_usage_bytes": 2,
                 "memory_limit_bytes": 100, "memory_percent": 2,
                 "network_rx_bytes": 2, "network_tx_bytes": 2,
@@ -307,6 +310,14 @@ class QualityAuditTests(unittest.TestCase):
                             json={"action_id": "docker.inspect-container", "container_id": "audit"},
                         )
                         self.assertIn(remediation.status_code, (503, 404))
+                        protected_feedback = client.get("/feedback")
+                        self.assertEqual(protected_feedback.status_code, 401)
+                        protected_feedback_with_key = client.get(
+                            "/feedback", headers={"X-API-Key": "audit-secret"}
+                        )
+                        self.assertEqual(protected_feedback_with_key.status_code, 200)
+                        protected_logs = client.get("/containers/audit/logs")
+                        self.assertEqual(protected_logs.status_code, 401)
                         health = client.get("/health")
                         self.assertEqual(health.status_code, 200)
             finally:
@@ -499,3 +510,63 @@ class QualityAuditTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+    def test_database_path_is_resolved_from_environment_at_instance_creation(self):
+        with tempfile.TemporaryDirectory() as directory:
+            expected = str(Path(directory) / "isolated.db")
+            with patch.dict(os.environ, {"INCIDENT_DB_PATH": expected}):
+                db = IncidentDatabase()
+            self.assertEqual(db.path, expected)
+
+    def test_knowledge_search_matches_tokens_from_investigation_query(self):
+        with tempfile.TemporaryDirectory() as directory:
+            db = IncidentDatabase(str(Path(directory) / "token-search.db"))
+            db.create_knowledge({
+                "title": "High CPU usage on app",
+                "content": "Check CPU utilization and configured thresholds.",
+                "category": "runbook",
+                "source": "operator",
+                "approval_status": "approved",
+                "verification_status": "verified",
+                "confidence": "high",
+                "tags": ["cpu", "utilization"],
+            })
+            query = "High CPU usage on app cpu_usage app"
+            hits = db.search_knowledge(query, approved_only=True)
+            self.assertEqual(len(hits), 1)
+            self.assertEqual(hits[0]["title"], "High CPU usage on app")
+    def test_direct_log_redaction_removes_secret_values(self):
+        raw = "password=super-secret token=abc123"
+        redacted = redact_log_secrets(raw)
+        self.assertNotIn("super-secret", redacted)
+        self.assertNotIn("abc123", redacted)
+        self.assertIn("[REDACTED]", redacted)
+    def test_shared_docker_metrics_calculation(self):
+        stats = {
+            "cpu_stats": {
+                "cpu_usage": {"total_usage": 150},
+                "system_cpu_usage": 300,
+                "online_cpus": 2,
+            },
+            "precpu_stats": {
+                "cpu_usage": {"total_usage": 100},
+                "system_cpu_usage": 200,
+            },
+            "memory_stats": {
+                "usage": 1000,
+                "stats": {"cache": 100},
+                "limit": 1800,
+            },
+            "networks": {
+                "eth0": {"rx_bytes": 100, "tx_bytes": 200},
+                "eth1": {"rx_bytes": 20, "tx_bytes": 20},
+            },
+        }
+        metrics = calculate_docker_metrics(stats)
+        self.assertEqual(metrics["cpu_percent"], 100.0)
+        self.assertEqual(metrics["memory_usage_bytes"], 900)
+        self.assertEqual(metrics["memory_limit_bytes"], 1800)
+        self.assertEqual(metrics["memory_percent"], 50.0)
+        self.assertEqual(metrics["network_rx_bytes"], 120)
+        self.assertEqual(metrics["network_tx_bytes"], 220)
+

@@ -1,4 +1,29 @@
 services:
+  docker-socket-proxy:
+    image: lscr.io/linuxserver/socket-proxy:3.4.9-r0-ls109
+    environment:
+      CONTAINERS: "1"
+      ALLOW_LOGS: "1"
+      ALLOW_ARCHIVE: "0"
+      ALLOW_CHANGES: "0"
+      ALLOW_EXPORT: "0"
+      ALLOW_TOP: "0"
+      ALLOW_START: "0"
+      ALLOW_STOP: "0"
+      ALLOW_RESTARTS: "0"
+      ALLOW_PAUSE: "0"
+      ALLOW_UNPAUSE: "0"
+      EVENTS: "1"
+      PING: "1"
+      VERSION: "1"
+      POST: "0"
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+    read_only: true
+    tmpfs:
+      - /run:rw,mode=1777
+    restart: unless-stopped
+
   devops-ai-monitor:
     build: .
     container_name: devops-ai-monitor
@@ -7,7 +32,10 @@ services:
     environment:
       OLLAMA_URL: "${OLLAMA_URL:?Set OLLAMA_URL}"
       OLLAMA_MODEL: "qwen2.5:3b"
+      MONITOR_STATS_MAX_WORKERS: "${MONITOR_STATS_MAX_WORKERS:-4}"
+      EVIDENCE_RETENTION_CLEANUP_INTERVAL_SECONDS: "${EVIDENCE_RETENTION_CLEANUP_INTERVAL_SECONDS:-300}"
       INCIDENT_DB_PATH: "/data/incidents.db"
+      DOCKER_HOST: "tcp://docker-socket-proxy:2375"
       REMEDIATION_DISABLED: "true"
       CORS_ALLOWED_ORIGINS: "${CORS_ALLOWED_ORIGINS:?Set CORS_ALLOWED_ORIGINS}"
       API_KEY: "${API_KEY:?Set API_KEY}"
@@ -19,8 +47,10 @@ services:
       KUBERNETES_ENABLED: "${KUBERNETES_ENABLED:-false}"
       AWS_ENABLED: "${AWS_ENABLED:-false}"
     volumes:
-      - /var/run/docker.sock:/var/run/docker.sock:ro
       - monitor-data:/data
+    depends_on:
+      docker-socket-proxy:
+        condition: service_started
     restart: unless-stopped
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health', timeout=3).read()"]
@@ -42,6 +72,7 @@ services:
       - "127.0.0.1:3000:3000"
     environment:
       BACKEND_API_URL: "http://devops-ai-monitor:8000"
+      BACKEND_API_KEY: "${API_KEY:?Set API_KEY}"
     depends_on:
       - devops-ai-monitor
     restart: unless-stopped

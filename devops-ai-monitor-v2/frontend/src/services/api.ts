@@ -2,6 +2,7 @@ import type {
   Container,
   ContainerDiagnostics,
   ContainerMetrics,
+  ContainerOverviewResponse,
   HealthResponse,
   Incident,
   Investigation,
@@ -15,14 +16,12 @@ import type {
 } from '../types/api'
 
 const API_BASE_URL = (import.meta.env.VITE_API_BASE_URL || '/api').replace(/\/$/, '')
-const API_KEY = (import.meta.env.VITE_API_KEY || '').trim()
 
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
   const response = await fetch(`${API_BASE_URL}${path}`, {
     ...init,
     headers: {
       Accept: 'application/json',
-      ...(API_KEY ? { 'X-API-Key': API_KEY } : {}),
       ...init?.headers,
     },
   })
@@ -46,6 +45,8 @@ export const api = {
     request<HealthResponse>('/health', { signal }),
   containers: (signal?: AbortSignal) =>
     request<Container[]>('/containers?all=true', { signal }),
+  containerOverview: (signal?: AbortSignal) =>
+    request<ContainerOverviewResponse>('/containers/overview', { signal }),
   diagnostics: (containerId: string, signal?: AbortSignal) =>
     request<ContainerDiagnostics>(`/containers/${encodeURIComponent(containerId)}/diagnostics`, { signal }),
   metrics: (containerId: string, signal?: AbortSignal) =>

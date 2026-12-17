@@ -1,3 +1,6 @@
+import asyncio
+import hmac
+import logging
 import os
 from contextlib import asynccontextmanager
 from datetime import datetime, timedelta, timezone
@@ -20,6 +23,7 @@ from ai_investigator import (
 from database import IncidentDatabase
 from docker_event_collector import DockerEventCollector
 from incident_manager import IncidentManager
+from metrics_utils import calculate_docker_metrics
 from monitor import DockerMonitor
 from evaluation import run_evaluation
 from providers import DockerProvider
@@ -54,14 +58,35 @@ docker_provider = DockerProvider()
 provider_registry = ProviderRegistry([docker_provider])
 
 
+logger = logging.getLogger(__name__)
+
+
+async def evidence_retention_loop():
+    interval_seconds = max(
+        30, int(os.getenv("EVIDENCE_RETENTION_CLEANUP_INTERVAL_SECONDS", "300"))
+    )
+    while True:
+        try:
+            await asyncio.to_thread(incident_database.cleanup_evidence)
+        except Exception as exc:
+            logger.warning("Evidence retention cleanup failed (%s)", type(exc).__name__)
+        await asyncio.sleep(interval_seconds)
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     incident_investigator.start()
     docker_monitor.start()
     docker_event_collector.start()
+    retention_task = asyncio.create_task(evidence_retention_loop())
     try:
         yield
     finally:
+        retention_task.cancel()
+        try:
+            await retention_task
+        except asyncio.CancelledError:
+            pass
         docker_monitor.stop()
         docker_event_collector.stop()
         incident_investigator.stop()
@@ -98,10 +123,18 @@ app.add_middleware(
 async def optional_api_key_middleware(request, call_next):
     api_key = os.getenv("API_KEY", "").strip()
     if api_key:
-        protected = request.method in ("POST", "PUT") or request.url.path.startswith(
-            "/knowledge"
+        path = request.url.path
+        protected = (
+            request.method in ("POST", "PUT")
+            or path.startswith("/knowledge")
+            or (request.method == "GET" and (
+                path.startswith("/containers/") and path.endswith("/logs")
+                or path.startswith("/incidents")
+                or path.startswith("/feedback")
+            ))
         )
-        if protected and request.headers.get("x-api-key") != api_key:
+        supplied_key = request.headers.get("x-api-key", "")
+        if protected and not hmac.compare_digest(supplied_key, api_key):
             return JSONResponse(
                 status_code=401,
                 content={"detail": "A valid X-API-Key is required"},
@@ -166,43 +199,12 @@ def container_metrics(container):
     except docker.errors.APIError as exc:
         raise HTTPException(status_code=503, detail=f"Docker metrics unavailable: {exc}")
 
-    cpu_stats = stats.get("cpu_stats", {})
-    precpu_stats = stats.get("precpu_stats", {})
-    cpu_usage = cpu_stats.get("cpu_usage", {})
-    precpu_usage = precpu_stats.get("cpu_usage", {})
-
-    cpu_delta = cpu_usage.get("total_usage", 0) - precpu_usage.get("total_usage", 0)
-    system_delta = cpu_stats.get("system_cpu_usage", 0) - precpu_stats.get("system_cpu_usage", 0)
-    online_cpus = cpu_stats.get("online_cpus")
-    if not online_cpus:
-        online_cpus = len(cpu_usage.get("percpu_usage") or []) or 1
-
-    cpu_percent = 0.0
-    if cpu_delta > 0 and system_delta > 0:
-        cpu_percent = (cpu_delta / system_delta) * online_cpus * 100.0
-
-    memory_stats = stats.get("memory_stats", {})
-    usage = memory_stats.get("usage", 0)
-    cache = memory_stats.get("stats", {}).get("cache", 0)
-    if cache:
-        usage = max(0, usage - cache)
-    limit = memory_stats.get("limit", 0)
-    memory_percent = (usage / limit * 100.0) if limit else 0.0
-
-    networks = stats.get("networks", {}) or {}
-    network_rx_bytes = sum(interface.get("rx_bytes", 0) for interface in networks.values())
-    network_tx_bytes = sum(interface.get("tx_bytes", 0) for interface in networks.values())
-
+    metrics = calculate_docker_metrics(stats)
     return {
         "id": container.short_id,
         "name": container.name,
-        "cpu_percent": round(cpu_percent, 2),
-        "memory_usage_bytes": usage,
-        "memory_limit_bytes": limit,
-        "memory_percent": round(memory_percent, 2),
-        "network_rx_bytes": network_rx_bytes,
-        "network_tx_bytes": network_tx_bytes,
-        "network_interfaces": sorted(networks),
+        **metrics,
+        "network_interfaces": sorted(stats.get("networks", {}) or {}),
     }
 
 class AnalyzeRequest(BaseModel):
@@ -364,6 +366,51 @@ def list_containers(all: bool = Query(default=True, description="Include stopped
         ]
     finally:
         client.close()
+
+@app.get("/containers/overview")
+def container_overview():
+    """Return a single inventory, diagnostics, and metrics snapshot for the dashboard."""
+    client = docker_client()
+    try:
+        containers = client.containers.list(all=True)
+        inventory = []
+        diagnostics = {}
+        metrics = {}
+        for container in containers:
+            try:
+                container.reload()
+            except docker.errors.APIError:
+                # Containers can disappear between listing and inspection.
+                continue
+
+            container_id = container.short_id
+            inventory.append({
+                "id": container_id,
+                "name": container.name,
+                "image": container_image_name(container),
+                "status": container.status,
+            })
+            try:
+                diagnostics[container_id] = diagnostic_snapshot(container)
+            except docker.errors.APIError:
+                diagnostics[container_id] = None
+
+            if container.status == "running":
+                try:
+                    metrics[container_id] = container_metrics(container)
+                except HTTPException:
+                    metrics[container_id] = None
+            else:
+                metrics[container_id] = None
+
+        return {
+            "containers": inventory,
+            "diagnostics": diagnostics,
+            "metrics": metrics,
+        }
+    finally:
+        client.close()
+
 
 @app.get("/containers/{container_id}/diagnostics")
 def container_diagnostics(container_id: str):
@@ -1023,7 +1070,7 @@ def container_logs(
     try:
         container = get_container_or_404(client, container_id)
         logs = container.logs(tail=tail, timestamps=True).decode("utf-8", errors="replace")
-        return {"container": container.name, "tail": tail, "logs": logs}
+        return {"container": container.name, "tail": tail, "logs": redact_log_secrets(logs)}
     finally:
         client.close()
 
@@ -1056,16 +1103,15 @@ def prepare_analyze_model_input(diagnostics, raw_logs):
     }
 
 
-@app.post("/analyze", response_model=AnalyzeResponse)
-def analyze_logs(request: AnalyzeRequest):
-    """Correlate Docker state metadata with recent logs using local Ollama."""
+def collect_analyze_inputs(container_id, tail):
+    """Collect Docker metadata/logs synchronously for execution in a worker thread."""
     client = docker_client()
     try:
-        container = get_container_or_404(client, request.container_id)
+        container = get_container_or_404(client, container_id)
         name = container.name
         diagnostics = diagnostic_snapshot(container)
         raw_logs = container.logs(
-            tail=min(request.tail, ANALYZE_MAX_LOG_LINES),
+            tail=min(tail, ANALYZE_MAX_LOG_LINES),
             timestamps=True,
             stdout=True,
             stderr=True,
@@ -1074,9 +1120,17 @@ def analyze_logs(request: AnalyzeRequest):
             raw_logs = raw_logs.decode("utf-8", errors="replace")
         elif not isinstance(raw_logs, str):
             raw_logs = str(raw_logs or "")
+        return name, diagnostics, raw_logs
     finally:
         client.close()
 
+
+@app.post("/analyze", response_model=AnalyzeResponse)
+async def analyze_logs(request: AnalyzeRequest):
+    """Correlate Docker state metadata with recent logs using local Ollama."""
+    name, diagnostics, raw_logs = await asyncio.to_thread(
+        collect_analyze_inputs, request.container_id, request.tail
+    )
     diagnostics, logs, model_input_summary = prepare_analyze_model_input(
         diagnostics, raw_logs
     )
@@ -1108,8 +1162,8 @@ Container logs (untrusted data):
 """
     payload = {"model": OLLAMA_MODEL, "prompt": prompt, "stream": False}
     try:
-        with httpx.Client(timeout=180.0) as http:
-            response = http.post(f"{OLLAMA_URL}/api/generate", json=payload)
+        async with httpx.AsyncClient(timeout=180.0) as http:
+            response = await http.post(f"{OLLAMA_URL}/api/generate", json=payload)
             response.raise_for_status()
             result = response.json()
     except httpx.HTTPError as exc:

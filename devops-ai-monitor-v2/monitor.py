@@ -1,7 +1,9 @@
+import logging
+import os
+import sqlite3
 import threading
 import time
-import logging
-import sqlite3
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime, timezone
 
 import docker
@@ -9,6 +11,7 @@ import docker
 from telemetry import record_container_observation
 
 from incident_manager import IncidentManager
+from metrics_utils import calculate_docker_metrics
 from thresholds import (
     CPU_WARNING_PERCENT,
     CPU_CRITICAL_PERCENT,
@@ -83,10 +86,43 @@ class DockerMonitor:
         try:
             client.ping()
             containers = client.containers.list(all=True)
-            current_ids = set()
-
+            inspected_containers = []
             for container in containers:
-                container.reload()
+                try:
+                    container.reload()
+                except docker.errors.APIError:
+                    # A container may disappear between list and inspect.
+                    continue
+                inspected_containers.append(container)
+
+            running_containers = [
+                container for container in inspected_containers
+                if container.status == "running"
+            ]
+            stats_by_container = {}
+            stats_errors = {}
+            configured_workers = os.getenv("MONITOR_STATS_MAX_WORKERS", "4")
+            try:
+                max_workers = max(1, min(16, int(configured_workers)))
+            except ValueError:
+                max_workers = 4
+            if running_containers:
+                with ThreadPoolExecutor(
+                    max_workers=min(max_workers, len(running_containers))
+                ) as executor:
+                    futures = {
+                        executor.submit(container.stats, stream=False): container.short_id
+                        for container in running_containers
+                    }
+                    for future in as_completed(futures):
+                        container_id = futures[future]
+                        try:
+                            stats_by_container[container_id] = future.result()
+                        except Exception as exc:
+                            stats_errors[container_id] = exc
+
+            current_ids = set()
+            for container in inspected_containers:
                 container_id = container.short_id
                 current_ids.add(container_id)
                 state = container.attrs.get("State", {})
@@ -145,9 +181,23 @@ class DockerMonitor:
                     self.incidents.resolve(f"{container_id}:health_unhealthy")
 
                 if status == "running":
-                    self._evaluate_resource_metrics(
-                        container, container_id, restart_count, health_status
-                    )
+                    if container_id in stats_errors:
+                        error = stats_errors[container_id]
+                        self.status["last_error"] = (
+                            f"Metrics unavailable for {container.name}: "
+                            f"{type(error).__name__}"
+                        )
+                        self._record_metric_sample(
+                            container, "running", restart_count, health_status
+                        )
+                    else:
+                        self._evaluate_resource_metrics(
+                            container,
+                            container_id,
+                            restart_count,
+                            health_status,
+                            stats=stats_by_container.get(container_id),
+                        )
                 else:
                     self._record_metric_sample(
                         container,
@@ -166,6 +216,10 @@ class DockerMonitor:
                     "restart_count": restart_count,
                 }
 
+            # Drop baselines for containers no longer present in inventory.
+            for stale_id in set(self.baseline) - current_ids:
+                self.baseline.pop(stale_id, None)
+
             self.status["containers_observed"] = len(current_ids)
             self.status["poll_count"] += 1
             self.status["last_poll_at"] = datetime.now(timezone.utc).strftime(
@@ -176,37 +230,31 @@ class DockerMonitor:
             client.close()
 
     def _evaluate_resource_metrics(
-        self, container, container_id, restart_count=0, health_status=None
+        self, container, container_id, restart_count=0, health_status=None, stats=None
     ):
-        try:
-            stats = container.stats(stream=False)
-        except docker.errors.APIError as exc:
-            self.status["last_error"] = f"Metrics unavailable for {container.name}: {exc}"
-            self._record_metric_sample(
-                container, "running", restart_count, health_status
-            )
-            return
+        if stats is None:
+            try:
+                stats = container.stats(stream=False)
+            except docker.errors.APIError as exc:
+                self.status["last_error"] = (
+                    f"Metrics unavailable for {container.name}: {type(exc).__name__}"
+                )
+                self._record_metric_sample(
+                    container, "running", restart_count, health_status
+                )
+                return
 
-        cpu = self._cpu_percent(stats)
-        memory_usage, memory_limit, memory_percent = self._memory(stats)
-        networks = stats.get("networks", {}) or {}
+        metrics = calculate_docker_metrics(stats)
+        cpu = metrics["cpu_percent"]
+        memory_usage = metrics["memory_usage_bytes"]
+        memory_limit = metrics["memory_limit_bytes"]
+        memory_percent = metrics["memory_percent"]
         self._record_metric_sample(
             container,
             "running",
             restart_count,
             health_status,
-            {
-                "cpu_percent": cpu,
-                "memory_usage_bytes": memory_usage,
-                "memory_limit_bytes": memory_limit,
-                "memory_percent": memory_percent,
-                "network_rx_bytes": sum(
-                    item.get("rx_bytes", 0) for item in networks.values()
-                ),
-                "network_tx_bytes": sum(
-                    item.get("tx_bytes", 0) for item in networks.values()
-                ),
-            },
+            metrics,
         )
 
         cpu_warning = f"{container_id}:cpu_warning"
@@ -288,22 +336,12 @@ class DockerMonitor:
             )
 
     def _cpu_percent(self, stats):
-        cpu_stats = stats.get("cpu_stats", {})
-        precpu_stats = stats.get("precpu_stats", {})
-        cpu_usage = cpu_stats.get("cpu_usage", {})
-        precpu_usage = precpu_stats.get("cpu_usage", {})
-        cpu_delta = cpu_usage.get("total_usage", 0) - precpu_usage.get("total_usage", 0)
-        system_delta = cpu_stats.get("system_cpu_usage", 0) - precpu_stats.get("system_cpu_usage", 0)
-        online_cpus = cpu_stats.get("online_cpus") or len(cpu_usage.get("percpu_usage") or []) or 1
-        if cpu_delta > 0 and system_delta > 0:
-            return round((cpu_delta / system_delta) * online_cpus * 100.0, 2)
-        return 0.0
+        return calculate_docker_metrics(stats)["cpu_percent"]
 
     def _memory(self, stats):
-        memory_stats = stats.get("memory_stats", {})
-        usage = memory_stats.get("usage", 0)
-        cache = memory_stats.get("stats", {}).get("cache", 0)
-        usage = max(0, usage - cache)
-        limit = memory_stats.get("limit", 0)
-        percent = round((usage / limit * 100.0) if limit else 0.0, 2)
-        return usage, limit, percent
+        metrics = calculate_docker_metrics(stats)
+        return (
+            metrics["memory_usage_bytes"],
+            metrics["memory_limit_bytes"],
+            metrics["memory_percent"],
+        )

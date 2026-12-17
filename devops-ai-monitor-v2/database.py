@@ -1,10 +1,11 @@
 import json
 import os
+import re
 import sqlite3
 import threading
 from datetime import datetime, timezone
 
-DB_PATH = os.getenv("INCIDENT_DB_PATH", "/data/incidents.db")
+DB_PATH = os.getenv("INCIDENT_DB_PATH", os.path.join(os.path.dirname(__file__), "data", "incidents.db"))
 
 
 class IncidentConnection(sqlite3.Connection):
@@ -21,9 +22,14 @@ class IncidentConnection(sqlite3.Connection):
 
 
 class IncidentDatabase:
-    def __init__(self, path=DB_PATH):
-        self.path = path
-        parent = os.path.dirname(path)
+    def __init__(self, path=None):
+        # Resolve environment configuration at instance creation time so tests
+        # and deployments can select an isolated database path after import.
+        self.path = path or os.getenv(
+            "INCIDENT_DB_PATH",
+            os.path.join(os.path.dirname(__file__), "data", "incidents.db"),
+        )
+        parent = os.path.dirname(self.path)
         if parent:
             os.makedirs(parent, exist_ok=True)
         self.lock = threading.RLock()
@@ -39,11 +45,14 @@ class IncidentDatabase:
         connection.row_factory = sqlite3.Row
         connection.execute("PRAGMA foreign_keys = ON")
         connection.execute("PRAGMA busy_timeout = 10000")
-        connection.execute("PRAGMA journal_mode = WAL")
+
         return connection
 
     def initialize(self):
         with self.lock, self.connect() as connection:
+            # Journal mode is persistent for the database file; set it once
+            # during initialization instead of repeating it on every connection.
+            connection.execute("PRAGMA journal_mode = WAL")
             connection.execute(
                 """
                 CREATE TABLE IF NOT EXISTS incidents (
@@ -592,7 +601,6 @@ class IncidentDatabase:
                     event["action"], json.dumps(event.get("attributes", {})),
                 ),
             )
-            self._cleanup_evidence(connection)
             return cursor.rowcount == 1
 
     def record_metric_sample(self, sample):
@@ -981,17 +989,33 @@ class IncidentDatabase:
         return [self._knowledge_row(row) for row in rows]
 
     def search_knowledge(self, query, approved_only=True, limit=20):
-        term = f"%{query.strip()}%"
+        # Investigation queries often combine incident titles, resource types,
+        # and container names. Match useful individual tokens rather than
+        # requiring the entire concatenated phrase to occur in one field.
+        terms = list(dict.fromkeys(
+            token for token in re.findall(r"[A-Za-z0-9_]+", query.casefold())
+            if len(token) > 1
+        ))
+        if not terms:
+            return []
+        token_clauses = []
+        parameters = []
+        for token in terms:
+            pattern = f"%{token}%"
+            token_clauses.append(
+                "(title LIKE ? OR content LIKE ? OR tags LIKE ? OR category LIKE ?)"
+            )
+            parameters.extend([pattern] * 4)
         approval = "AND approval_status = 'approved'" if approved_only else ""
         with self.lock, self.connect() as connection:
             rows = connection.execute(
                 f"""
                 SELECT * FROM knowledge_records
-                WHERE (title LIKE ? OR content LIKE ? OR tags LIKE ? OR category LIKE ?)
+                WHERE ({' OR '.join(token_clauses)})
                 {approval}
                 ORDER BY updated_at DESC LIMIT ?
                 """,
-                (term, term, term, term, limit),
+                (*parameters, limit),
             ).fetchall()
         return [self._knowledge_row(row) for row in rows]
 
@@ -1262,6 +1286,11 @@ class IncidentDatabase:
             item["report"] = json.loads(item.pop("report_json"))
             runs.append(item)
         return runs
+
+    def cleanup_evidence(self):
+        """Run the retention and row-count cleanup as a scheduled maintenance task."""
+        with self.lock, self.connect() as connection:
+            self._cleanup_evidence(connection)
 
     def _cleanup_evidence(self, connection):
         now = datetime.now(timezone.utc)

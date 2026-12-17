@@ -1,3 +1,4 @@
+import json
 import os
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from urllib.error import HTTPError, URLError
@@ -6,6 +7,8 @@ from urllib.request import Request, urlopen
 
 
 BACKEND_API_URL = os.getenv("BACKEND_API_URL", "http://127.0.0.1:8000").rstrip("/")
+BACKEND_API_KEY = os.getenv("BACKEND_API_KEY", "").strip()
+MAX_PROXY_BODY_BYTES = 2_000_000
 STATIC_DIR = os.path.join(os.path.dirname(__file__), "dist")
 HOP_BY_HOP_HEADERS = {
     "connection",
@@ -18,6 +21,21 @@ HOP_BY_HOP_HEADERS = {
     "upgrade",
 }
 
+
+
+
+def build_proxy_headers(incoming_headers):
+    """Filter hop-by-hop headers and inject backend credentials server-side."""
+    headers = {
+        key: value
+        for key, value in incoming_headers
+        if key.lower() not in HOP_BY_HOP_HEADERS
+        and key.lower() not in {"host", "content-length"}
+    }
+    if BACKEND_API_KEY:
+        # Never expose the backend key in Vite bundles or trust client-supplied keys.
+        headers["X-API-Key"] = BACKEND_API_KEY
+    return headers
 
 class DashboardHandler(SimpleHTTPRequestHandler):
     def __init__(self, *args, **kwargs):
@@ -45,6 +63,24 @@ class DashboardHandler(SimpleHTTPRequestHandler):
             return
         self.send_error(404)
 
+    def do_DELETE(self):
+        if self._is_api_request():
+            self._proxy_api_request()
+            return
+        self.send_error(404)
+
+    def do_PATCH(self):
+        if self._is_api_request():
+            self._proxy_api_request()
+            return
+        self.send_error(404)
+
+    def do_OPTIONS(self):
+        if self._is_api_request():
+            self._proxy_api_request()
+            return
+        self.send_error(404)
+
     def _is_api_request(self):
         return urlsplit(self.path).path == "/api" or urlsplit(self.path).path.startswith("/api/")
 
@@ -61,14 +97,31 @@ class DashboardHandler(SimpleHTTPRequestHandler):
         if parsed.query:
             target_url = f"{target_url}?{parsed.query}"
 
-        content_length = int(self.headers.get("Content-Length", "0"))
+        try:
+            content_length = int(self.headers.get("Content-Length", "0"))
+        except ValueError:
+            self._send_upstream_response(
+                400,
+                {"Content-Type": "application/json"},
+                json.dumps({"detail": "Invalid Content-Length"}).encode("utf-8"),
+            )
+            return
+        if content_length < 0:
+            self._send_upstream_response(
+                400,
+                {"Content-Type": "application/json"},
+                json.dumps({"detail": "Invalid Content-Length"}).encode("utf-8"),
+            )
+            return
+        if content_length > MAX_PROXY_BODY_BYTES:
+            self._send_upstream_response(
+                413,
+                {"Content-Type": "application/json"},
+                json.dumps({"detail": "Request body exceeds proxy limit"}).encode("utf-8"),
+            )
+            return
         body = self.rfile.read(content_length) if content_length else None
-        headers = {
-            key: value
-            for key, value in self.headers.items()
-            if key.lower() not in HOP_BY_HOP_HEADERS
-            and key.lower() not in {"host", "content-length"}
-        }
+        headers = build_proxy_headers(self.headers.items())
         request = Request(target_url, data=body, headers=headers, method=self.command)
 
         try:
@@ -77,8 +130,12 @@ class DashboardHandler(SimpleHTTPRequestHandler):
         except HTTPError as response:
             self._send_upstream_response(response.code, response.headers, response.read())
         except (URLError, TimeoutError) as error:
-            message = f'{{"detail":"Backend API unavailable: {type(error).__name__}"}}'.encode()
-            self._send_upstream_response(502, {"Content-Type": "application/json"}, message)
+            message = json.dumps({
+                "detail": f"Backend API unavailable: {type(error).__name__}"
+            }).encode("utf-8")
+            self._send_upstream_response(
+                502, {"Content-Type": "application/json"}, message
+            )
 
     def _send_upstream_response(self, status, headers, body):
         self.send_response(status)

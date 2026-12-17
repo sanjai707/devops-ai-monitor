@@ -18,6 +18,12 @@ export type Container = {
   status: string
 }
 
+export type ContainerOverviewResponse = {
+  containers: Container[]
+  diagnostics: Record<string, ContainerDiagnostics | null>
+  metrics: Record<string, ContainerMetrics | null>
+}
+
 export type ContainerDiagnostics = {
   id: string
   name: string
