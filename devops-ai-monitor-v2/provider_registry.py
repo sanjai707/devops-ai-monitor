@@ -43,13 +43,17 @@ class ProviderRegistry:
                     raise ValueError("provider returned an invalid status snapshot")
                 snapshots.append(snapshot)
             except Exception as exc:
+                try:
+                    capabilities = tuple(provider.capabilities())
+                except Exception:
+                    capabilities = ()
                 snapshots.append(
                     ProviderStatus(
                         provider=name,
                         state=ProviderState.DEGRADED,
                         enabled=True,
                         connected=False,
-                        capabilities=tuple(provider.capabilities()),
+                        capabilities=capabilities,
                         error=type(exc).__name__,
                         message="Provider status collection failed.",
                     ).to_dict()
