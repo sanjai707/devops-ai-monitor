@@ -12,7 +12,7 @@
 | 7 Evaluation | Tested / Partially verified | 30-case v3.0.0 deterministic validator gate passes; live Qwen outputs still require human review and root-cause accuracy remains unscored without adjudicated labels |
 | 8 Runbooks | Implemented / partially Verified | Knowledge category/search/versioning supports runbooks; specialized runbook library remains |
 | 9 Safe remediation | Implemented / safety-verified | Read-only allowlist and emergency disable implemented; no changing action executes |
-| 10 Multi-provider | In progress | Shared capability/status/resource identity contract and Docker inventory adapter added; Kubernetes/AWS connectors and normalized metrics/events/logs remain to be implemented |
+| 10 Multi-provider | In progress | Shared capability/status/resource identity contract, resilient adapter registry, and Docker inventory adapter are implemented. Registry currently centralizes discovery/status only; monitoring, incident ingestion and normalized metrics/events/logs remain Docker-specific. Kubernetes/AWS connectors remain to be implemented |
 | 11 Security | Implemented / partially Verified | Optional API key, restricted CORS, secret redaction, read-only socket mount and remediation disable; RBAC, MFA, TLS and secrets-manager integration are not implemented |
 | 12 Dashboard | Tested / Partially Verified | Typecheck/build and live browser desktop/narrow smoke checks passed with no console or failed-request errors; complete GUI mutation workflow remains unverified |
 | 13 Reliability testing | Tested / Partially Verified | 44 backend tests and live Docker/Ollama scenarios passed; two historical model investigations and one pre-fix follow-up reassessment remain recorded as failed |
@@ -71,3 +71,21 @@ Remaining Phase 15 gates:
 - Add independently adjudicated expected root-cause labels before calculating accuracy.
 - Compare baseline and revised prompts/validator using the same model, dataset and runtime settings.
 - Review semantic guardrail edge cases with human operators; these checks are conservative heuristics, not general natural-language entailment.
+
+
+## Provider registry and CI hardening (2026-12-17)
+
+- Added a provider registry with deterministic adapter names, duplicate registration
+  protection, lookup and status aggregation.
+- Isolated provider status failures: a broken adapter reports a degraded snapshot
+  without preventing other provider statuses from being returned. Connector error
+  details are not exposed in the status message.
+- Routed the `/providers/status` Docker adapter snapshot through the registry.
+  Kubernetes and AWS remain explicitly unconfigured, fail-closed status entries.
+- Added unit coverage for registry registration, lookup, duplicate names and
+  isolated provider status errors.
+- Added CI push triggers for the integration, Kubernetes scaffold and hardening
+  branches; aligned CI Python with the backend image (3.12).
+- This milestone does not claim Kubernetes connectivity or provider-neutral
+  monitoring/incident collection. Those require further adapter and pipeline
+  integration plus live environment validation.
