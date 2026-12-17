@@ -499,3 +499,21 @@ class QualityAuditTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+    def test_knowledge_search_matches_tokens_from_investigation_query(self):
+        with tempfile.TemporaryDirectory() as directory:
+            db = IncidentDatabase(str(Path(directory) / "token-search.db"))
+            db.create_knowledge({
+                "title": "High CPU usage on app",
+                "content": "Check CPU utilization and configured thresholds.",
+                "category": "runbook",
+                "source": "operator",
+                "approval_status": "approved",
+                "verification_status": "verified",
+                "confidence": "high",
+                "tags": ["cpu", "utilization"],
+            })
+            query = "High CPU usage on app cpu_usage app"
+            hits = db.search_knowledge(query, approved_only=True)
+            self.assertEqual(len(hits), 1)
+            self.assertEqual(hits[0]["title"], "High CPU usage on app")
+

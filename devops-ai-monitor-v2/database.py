@@ -1,5 +1,6 @@
 import json
 import os
+import re
 import sqlite3
 import threading
 from datetime import datetime, timezone
@@ -981,17 +982,33 @@ class IncidentDatabase:
         return [self._knowledge_row(row) for row in rows]
 
     def search_knowledge(self, query, approved_only=True, limit=20):
-        term = f"%{query.strip()}%"
+        # Investigation queries often combine incident titles, resource types,
+        # and container names. Match useful individual tokens rather than
+        # requiring the entire concatenated phrase to occur in one field.
+        terms = list(dict.fromkeys(
+            token for token in re.findall(r"[A-Za-z0-9_]+", query.casefold())
+            if len(token) > 1
+        ))
+        if not terms:
+            return []
+        token_clauses = []
+        parameters = []
+        for token in terms:
+            pattern = f"%{token}%"
+            token_clauses.append(
+                "(title LIKE ? OR content LIKE ? OR tags LIKE ? OR category LIKE ?)"
+            )
+            parameters.extend([pattern] * 4)
         approval = "AND approval_status = 'approved'" if approved_only else ""
         with self.lock, self.connect() as connection:
             rows = connection.execute(
                 f"""
                 SELECT * FROM knowledge_records
-                WHERE (title LIKE ? OR content LIKE ? OR tags LIKE ? OR category LIKE ?)
+                WHERE ({' OR '.join(token_clauses)})
                 {approval}
                 ORDER BY updated_at DESC LIMIT ?
                 """,
-                (term, term, term, term, limit),
+                (*parameters, limit),
             ).fetchall()
         return [self._knowledge_row(row) for row in rows]
 
