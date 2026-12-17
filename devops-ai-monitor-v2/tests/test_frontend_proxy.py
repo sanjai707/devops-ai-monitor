@@ -30,4 +30,3 @@ class FrontendProxyTests(unittest.TestCase):
         self.assertNotIn("X-API-Key", headers)
 
 
-if(!test.includes("class FrontendProxyTests")){}
