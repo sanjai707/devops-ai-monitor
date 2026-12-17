@@ -23,6 +23,7 @@ from incident_manager import IncidentManager
 from monitor import DockerMonitor
 from evaluation import run_evaluation
 from providers import DockerProvider
+from provider_registry import ProviderRegistry
 from providers.base import unconfigured_provider_status
 from telemetry import configure_telemetry, get_telemetry_status
 from followup_collector import (
@@ -50,6 +51,7 @@ docker_monitor = DockerMonitor(
 )
 docker_event_collector = DockerEventCollector(incident_database)
 docker_provider = DockerProvider()
+provider_registry = ProviderRegistry([docker_provider])
 
 
 @asynccontextmanager
@@ -432,11 +434,53 @@ def providers_status():
     ).strip().lower() in ("1", "true", "yes", "on")
     return {
         "providers": [
-            docker_provider.status(),
+            *provider_registry.statuses(),
             unconfigured_provider_status("kubernetes", kubernetes_enabled),
             unconfigured_provider_status("aws", aws_enabled),
         ]
     }
+
+
+@app.get("/providers/{provider_name}/resources")
+def provider_resources(
+    provider_name: str,
+    resource_ids: Optional[str] = Query(default=None, max_length=4096),
+):
+    """List resources through the registered provider's inventory capability."""
+    provider = provider_registry.get(provider_name)
+    if provider is None:
+        raise HTTPException(status_code=404, detail="Provider is not registered")
+    scope = None
+    if resource_ids is not None:
+        requested_ids = [item.strip() for item in resource_ids.split(",")]
+        if any(not item for item in requested_ids):
+            raise HTTPException(status_code=400, detail="resource_ids must contain non-empty IDs")
+        if len(requested_ids) > 100:
+            raise HTTPException(status_code=400, detail="At most 100 resource IDs may be requested")
+        if len(set(requested_ids)) != len(requested_ids):
+            raise HTTPException(status_code=400, detail="resource_ids must not contain duplicates")
+        scope = {"resource_ids": requested_ids}
+    try:
+        resources = provider.list_resources(scope=scope)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except Exception as exc:
+        raise HTTPException(status_code=503, detail=f"{provider_name} inventory unavailable ({type(exc).__name__})") from exc
+    return {"provider": provider_name, "count": len(resources), "resources": resources}
+
+
+@app.get("/providers/{provider_name}/resources/{resource_id}")
+def provider_resource(provider_name: str, resource_id: str):
+    """Resolve one resource using its provider adapter."""
+    provider = provider_registry.get(provider_name)
+    if provider is None:
+        raise HTTPException(status_code=404, detail="Provider is not registered")
+    try:
+        return provider.get_resource(resource_id)
+    except docker.errors.NotFound as exc:
+        raise HTTPException(status_code=404, detail="Provider resource not found") from exc
+    except Exception as exc:
+        raise HTTPException(status_code=503, detail=f"{provider_name} lookup unavailable ({type(exc).__name__})") from exc
 
 
 @app.get("/remediation/status")
