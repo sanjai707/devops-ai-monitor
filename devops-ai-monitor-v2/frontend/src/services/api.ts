@@ -15,14 +15,12 @@ import type {
 } from '../types/api'
 
 const API_BASE_URL = (import.meta.env.VITE_API_BASE_URL || '/api').replace(/\/$/, '')
-const API_KEY = (import.meta.env.VITE_API_KEY || '').trim()
 
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
   const response = await fetch(`${API_BASE_URL}${path}`, {
     ...init,
     headers: {
       Accept: 'application/json',
-      ...(API_KEY ? { 'X-API-Key': API_KEY } : {}),
       ...init?.headers,
     },
   })

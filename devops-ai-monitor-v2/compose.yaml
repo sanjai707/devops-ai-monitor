@@ -1,4 +1,18 @@
 services:
+  docker-socket-proxy:
+    image: tecnativa/docker-socket-proxy:0.3
+    environment:
+      CONTAINERS: "1"
+      EVENTS: "1"
+      INFO: "1"
+      NETWORKS: "1"
+      PING: "1"
+      VERSION: "1"
+      POST: "0"
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+    restart: unless-stopped
+
   devops-ai-monitor:
     build: .
     container_name: devops-ai-monitor
@@ -14,6 +28,7 @@ services:
       MEMORY_WARNING_PERCENT: "85"
       MEMORY_CRITICAL_PERCENT: "95"
       INCIDENT_DB_PATH: "/data/incidents.db"
+      DOCKER_HOST: "tcp://docker-socket-proxy:2375"
       INVESTIGATION_MAX_ATTEMPTS: "2"
       INVESTIGATION_RETRY_COOLDOWN_SECONDS: "60"
       INVESTIGATION_TIMEOUT_SECONDS: "180"
@@ -30,10 +45,11 @@ services:
       OTEL_DEPLOYMENT_ENVIRONMENT: "local"
       OTEL_SEMCONV_STABILITY_OPT_IN: "http"
     volumes:
-      # Docker Engine API socket. The app code only calls read operations,
-      # but access to this socket is powerful; keep the API bound to localhost.
-      - /var/run/docker.sock:/var/run/docker.sock:ro
+      # Docker Engine access is routed through the read-only socket proxy.
       - monitor-data:/data
+    depends_on:
+      docker-socket-proxy:
+        condition: service_started
     restart: unless-stopped
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health', timeout=3).read()"]
@@ -55,6 +71,7 @@ services:
       - "127.0.0.1:3000:3000"
     environment:
       BACKEND_API_URL: "http://devops-ai-monitor:8000"
+      BACKEND_API_KEY: "${API_KEY:-}"
     depends_on:
       - devops-ai-monitor
     restart: unless-stopped

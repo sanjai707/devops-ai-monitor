@@ -6,6 +6,7 @@ from urllib.request import Request, urlopen
 
 
 BACKEND_API_URL = os.getenv("BACKEND_API_URL", "http://127.0.0.1:8000").rstrip("/")
+BACKEND_API_KEY = os.getenv("BACKEND_API_KEY", "").strip()
 STATIC_DIR = os.path.join(os.path.dirname(__file__), "dist")
 HOP_BY_HOP_HEADERS = {
     "connection",
@@ -69,6 +70,9 @@ class DashboardHandler(SimpleHTTPRequestHandler):
             if key.lower() not in HOP_BY_HOP_HEADERS
             and key.lower() not in {"host", "content-length"}
         }
+        if BACKEND_API_KEY:
+            # Inject credentials server-side; never expose the backend key in Vite bundles.
+            headers["X-API-Key"] = BACKEND_API_KEY
         request = Request(target_url, data=body, headers=headers, method=self.command)
 
         try:
