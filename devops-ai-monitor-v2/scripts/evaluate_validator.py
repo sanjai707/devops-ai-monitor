@@ -9,7 +9,7 @@ PROJECT_ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(PROJECT_ROOT))
 
 from ai_investigator import INVESTIGATION_PROMPT_VERSION, IncidentInvestigator
-from evaluation import run_evaluation
+from evaluation import DATASET_PATH, run_evaluation
 
 
 def main():
@@ -19,6 +19,7 @@ def main():
     parser.add_argument("--model", default=os.getenv("OLLAMA_MODEL", "qwen2.5:3b"))
     parser.add_argument("--run-name", default="deterministic-evidence-regression")
     parser.add_argument("--prompt-version", default=INVESTIGATION_PROMPT_VERSION)
+    parser.add_argument("--dataset", default=str(DATASET_PATH), help="Evaluation dataset JSON path.")
     parser.add_argument("--output", default="", help="Optional JSON report path.")
     args = parser.parse_args()
 
@@ -27,6 +28,7 @@ def main():
         investigator,
         run_name=args.run_name,
         prompt_version=args.prompt_version,
+        dataset_path=Path(args.dataset),
     )
     rendered = json.dumps(report, indent=2, ensure_ascii=False)
     print(rendered)

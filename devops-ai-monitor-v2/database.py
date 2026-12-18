@@ -181,6 +181,9 @@ class IncidentDatabase:
             connection.execute(
                 "CREATE INDEX IF NOT EXISTS idx_metric_samples_container_time ON metric_samples(container_id, observed_at)"
             )
+            connection.execute(
+                "CREATE INDEX IF NOT EXISTS idx_metric_samples_name_time ON metric_samples(container_name, observed_at)"
+            )
             metric_columns = {
                 row[1]: row
                 for row in connection.execute("PRAGMA table_info(metric_samples)").fetchall()
@@ -696,10 +699,10 @@ class IncidentDatabase:
                 """
                 SELECT * FROM metric_samples
                 WHERE observed_at >= ? AND observed_at <= ?
-                  AND (container_id = ? OR container_id LIKE ?)
+                  AND (container_id = ? OR container_id LIKE ? OR container_name = ?)
                 ORDER BY observed_at DESC LIMIT ?
                 """,
-                (start_at, end_at, container_id, f"{container_id}%", limit),
+                (start_at, end_at, container_id, f"{container_id}%", container_id, limit),
             ).fetchall()
         return [dict(row) for row in reversed(rows)]
 
@@ -719,9 +722,9 @@ class IncidentDatabase:
                     SUM(CASE WHEN counter_reset = 1 THEN 1 ELSE 0 END) AS counter_resets
                 FROM metric_samples
                 WHERE observed_at >= ? AND observed_at <= ?
-                  AND (container_id = ? OR container_id LIKE ?)
+                  AND (container_id = ? OR container_id LIKE ? OR container_name = ?)
                 """,
-                (start_at, end_at, container_id, f"{container_id}%"),
+                (start_at, end_at, container_id, f"{container_id}%", container_id),
             ).fetchone()
         return dict(row) if row else {}
 
@@ -990,12 +993,13 @@ class IncidentDatabase:
 
     def search_knowledge(self, query, approved_only=True, limit=20):
         # Investigation queries often combine incident titles, resource types,
-        # and container names. Match useful individual tokens rather than
-        # requiring the entire concatenated phrase to occur in one field.
+        # and container names. Match individual tokens and rank by match count
+        # plus exact-phrase bonus rather than requiring an exact substring match.
+        cleaned = query.strip()
         terms = list(dict.fromkeys(
-            token for token in re.findall(r"[A-Za-z0-9_]+", query.casefold())
+            token for token in re.findall(r"[A-Za-z0-9_]+", cleaned.casefold())
             if len(token) > 1
-        ))
+        ))[:12]
         if not terms:
             return []
         token_clauses = []
@@ -1013,11 +1017,26 @@ class IncidentDatabase:
                 SELECT * FROM knowledge_records
                 WHERE ({' OR '.join(token_clauses)})
                 {approval}
-                ORDER BY updated_at DESC LIMIT ?
+                ORDER BY updated_at DESC
                 """,
-                (*parameters, limit),
+                tuple(parameters),
             ).fetchall()
-        return [self._knowledge_row(row) for row in rows]
+        phrase = cleaned.casefold()
+        scored = []
+        for row in rows:
+            item = self._knowledge_row(row)
+            haystack = " ".join([
+                item.get("title", ""),
+                item.get("content", ""),
+                item.get("category", ""),
+                " ".join(item.get("tags") or []),
+            ]).casefold()
+            score = (10 if phrase in haystack else 0) + sum(
+                1 for token in terms if token in haystack
+            )
+            scored.append((score, item.get("updated_at", ""), item))
+        scored.sort(key=lambda entry: (entry[0], entry[1]), reverse=True)
+        return [entry[2] for entry in scored[:limit]]
 
     def knowledge_history(self, knowledge_id):
         with self.lock, self.connect() as connection:

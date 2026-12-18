@@ -1,4 +1,14 @@
 """Generate bounded, evidence-linked diagnostic checks for known Docker signals."""
+import os
+import re
+
+
+_LOG_FAILURE_PATTERN = re.compile(
+    r"\b(parameternotfound|accessdeniedexception|kms:decrypt|ssm:|"
+    r"dns resolution failed|temporary failure in name resolution|"
+    r"connection refused|connection timed out|timed out)\b",
+    re.IGNORECASE,
+)
 
 
 def build_recommendations(evidence_inventory, facts):
@@ -33,6 +43,30 @@ def build_recommendations(evidence_inventory, facts):
     unhealthy = any(str(f["value"]).casefold() == "unhealthy" for f in fields.get("health_status", []))
     codes = [f["value"] for f in fields.get("exit_code", [])]
     has_logs = bool(refs("line"))
+    cpu_threshold = float(os.getenv("CPU_WARNING_PERCENT", "80"))
+    memory_threshold = float(os.getenv("MEMORY_WARNING_PERCENT", "85"))
+    high_cpu_ids = list(dict.fromkeys(
+        f["evidence_id"] for f in fields.get("cpu_percent", [])
+        if f["evidence_id"] in collected and f["value"] >= cpu_threshold
+    ))
+    high_mem_ids = list(dict.fromkeys(
+        f["evidence_id"] for f in fields.get("memory_percent", [])
+        if f["evidence_id"] in collected and f["value"] >= memory_threshold
+    ))
+    high_restart_ids = list(dict.fromkeys(
+        f["evidence_id"] for f in fields.get("restart_count", [])
+        if f["evidence_id"] in collected and f["value"] >= 2
+    ))
+    non_signal_exit_ids = list(dict.fromkeys(
+        f["evidence_id"] for f in fields.get("exit_code", [])
+        if f["evidence_id"] in collected and f["value"] not in (0, 137, 143)
+    ))
+    matching_log_ids = list(dict.fromkeys(
+        f["evidence_id"] for f in fields.get("line", [])
+        if f["evidence_id"] in collected and isinstance(f.get("value"), str)
+        and _LOG_FAILURE_PATTERN.search(f["value"])
+    ))
+
     if oom_conflict:
         add(checks, "Collect the surrounding Docker lifecycle events and reconcile the OOM event with the inspection snapshot.", "Docker inspection reports OOMKilled=false while a Docker OOM event is present; preserve the conflict until the event timeline and container identity are reconciled.", refs("oom_killed", "action"), "docker.container-events")
     elif oom:
@@ -47,4 +81,12 @@ def build_recommendations(evidence_inventory, facts):
             add(checks, "Collect timestamped container logs near termination.", "No log lines were collected for the incident window.", refs("exit_code"), "docker.container-logs")
     if 143 in codes:
         add(checks, "Review Docker lifecycle events around the container FinishedAt timestamp.", "Exit code 143 is SIGTERM-compatible but does not identify who sent the signal.", refs("exit_code"), "docker.container-events")
+    if high_cpu_ids:
+        add(checks, "Compare recent CPU utilization samples and inspect application logs for saturated worker pools or tight loops.", "Collected CPU metrics meet or exceed the warning threshold.", high_cpu_ids, None if has_logs else "docker.container-logs")
+    if high_mem_ids and not oom and not oom_conflict:
+        add(checks, "Compare memory utilization trend against the configured container limit and inspect application logs for allocation or heap pressure.", "Collected memory metrics meet or exceed the warning threshold without a confirmed Docker OOM kill.", high_mem_ids, None if has_logs else "docker.container-logs")
+    if high_restart_ids or non_signal_exit_ids:
+        add(checks, "Inspect startup logs and runtime configuration around the recent non-zero exit or restart events.", "Collected evidence shows repeated restarts or a non-zero application exit code.", list(dict.fromkeys([*high_restart_ids, *non_signal_exit_ids])), None if has_logs else "docker.container-logs")
+    if matching_log_ids:
+        add(checks, "Verify upstream network/DNS reachability or configuration permissions referenced in the collected logs.", "Collected log lines report explicit connectivity, DNS, or external configuration/permission errors.", matching_log_ids)
     return checks

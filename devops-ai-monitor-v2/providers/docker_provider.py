@@ -5,6 +5,7 @@ import docker
 from providers.base import (
     InfrastructureProvider,
     ProviderCapability,
+    ProviderOperationError,
     ProviderResource,
     ProviderState,
     ProviderStatus,
@@ -98,6 +99,15 @@ class DockerProvider(InfrastructureProvider):
                     ).to_dict()
                 )
             return resources
+        except docker.errors.DockerException as exc:
+            raise ProviderOperationError(
+                provider=self.name(),
+                operation="list_resources",
+                code="provider_unavailable",
+                message=f"Docker inventory unavailable ({type(exc).__name__}).",
+                status_code=503,
+                retryable=True,
+            ) from exc
         finally:
             client.close()
 
@@ -119,5 +129,22 @@ class DockerProvider(InfrastructureProvider):
                 name=container.name,
                 status=container.status,
             ).to_dict()
+        except docker.errors.NotFound as exc:
+            raise ProviderOperationError(
+                provider=self.name(),
+                operation="get_resource",
+                code="resource_not_found",
+                message="Provider resource not found.",
+                status_code=404,
+            ) from exc
+        except docker.errors.DockerException as exc:
+            raise ProviderOperationError(
+                provider=self.name(),
+                operation="get_resource",
+                code="provider_unavailable",
+                message=f"Docker lookup unavailable ({type(exc).__name__}).",
+                status_code=503,
+                retryable=True,
+            ) from exc
         finally:
             client.close()

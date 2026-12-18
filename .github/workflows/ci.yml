@@ -8,6 +8,8 @@ on:
       - integrate/production-platform
       - feature/kubernetes-adapter-scaffold
       - hardening/provider-integration-readiness
+      - fix/knowledge-search-token-matching
+      - fix/root-issues-tier1-tier2
   pull_request:
   workflow_dispatch:
 
@@ -73,6 +75,22 @@ jobs:
 
       - name: Build backend Docker image
         run: docker build -t devops-ai-monitor-api:ci .
+
+      - name: Smoke-test backend Docker image startup
+        run: |
+          docker run -d --name ci-api-smoke -p 127.0.0.1:8000:8000 devops-ai-monitor-api:ci
+          trap 'docker rm -f ci-api-smoke || true' EXIT
+          python -c "import json, time, urllib.request; deadline = time.time() + 25
+          while time.time() < deadline:
+              try:
+                  with urllib.request.urlopen('http://127.0.0.1:8000/health', timeout=2) as r:
+                      body = json.loads(r.read().decode())
+                      assert r.status == 200 and body.get('api') == 'ok', body
+                      print('Container health smoke OK:', body)
+                      raise SystemExit(0)
+              except Exception:
+                  time.sleep(1)
+          raise SystemExit('Backend container failed health smoke test')"
 
       - name: Build dashboard Docker image
         run: docker build -t devops-ai-monitor-dashboard:ci ./frontend

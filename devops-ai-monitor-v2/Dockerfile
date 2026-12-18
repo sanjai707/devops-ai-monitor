@@ -11,12 +11,13 @@ RUN apt-get update \
     && pip install --no-cache-dir -r requirements.txt \
     && useradd --uid 10001 --create-home --shell /usr/sbin/nologin appuser
 
-COPY main.py monitor.py incident_manager.py database.py thresholds.py ai_investigator.py docker_event_collector.py followup_collector.py evaluation.py telemetry.py provider_registry.py metrics_utils.py ./
+COPY main.py monitor.py incident_manager.py database.py thresholds.py ai_investigator.py docker_event_collector.py followup_collector.py evaluation.py telemetry.py provider_registry.py metrics_utils.py confidence_engine.py evidence_engine.py recommendation_engine.py response_composer.py ./
 COPY evaluation ./evaluation
 COPY providers ./providers
 COPY models ./models
 COPY docker-entrypoint.sh ./
-RUN chmod 755 ./docker-entrypoint.sh \
+RUN sed -i 's/\r$//' ./docker-entrypoint.sh \
+    && chmod 755 ./docker-entrypoint.sh \
     && mkdir -p /data /app/data \
     && chown appuser:appuser /data /app/data
 

@@ -2,6 +2,7 @@ import asyncio
 import hmac
 import logging
 import os
+import threading
 from contextlib import asynccontextmanager
 from datetime import datetime, timedelta, timezone
 from typing import Literal
@@ -28,7 +29,7 @@ from monitor import DockerMonitor
 from evaluation import run_evaluation
 from providers import DockerProvider
 from provider_registry import ProviderRegistry
-from providers.base import unconfigured_provider_status
+from providers.base import ProviderOperationError, unconfigured_provider_status
 from telemetry import configure_telemetry, get_telemetry_status
 from followup_collector import (
     FOLLOWUP_ACTIONS,
@@ -43,9 +44,12 @@ LOG_TAIL_DEFAULT = int(os.getenv("LOG_TAIL_DEFAULT", "150"))
 ANALYZE_MAX_LOG_LINES = 300
 ANALYZE_MAX_LOG_BYTES = 20_000
 
+ollama_semaphore = threading.BoundedSemaphore(
+    max(1, int(os.getenv("OLLAMA_MAX_CONCURRENT", "1")))
+)
 incident_database = IncidentDatabase()
 incident_investigator = IncidentInvestigator(
-    incident_database, OLLAMA_URL, OLLAMA_MODEL
+    incident_database, OLLAMA_URL, OLLAMA_MODEL, ollama_semaphore=ollama_semaphore
 )
 docker_monitor = DockerMonitor(
     incident_database,
@@ -130,6 +134,8 @@ async def optional_api_key_middleware(request, call_next):
             or (request.method == "GET" and (
                 path.startswith("/containers/") and path.endswith("/logs")
                 or path.startswith("/incidents")
+                or path.startswith("/investigations")
+                or path.startswith("/evaluation")
                 or path.startswith("/feedback")
             ))
         )
@@ -509,6 +515,8 @@ def provider_resources(
         scope = {"resource_ids": requested_ids}
     try:
         resources = provider.list_resources(scope=scope)
+    except ProviderOperationError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     except Exception as exc:
@@ -524,8 +532,8 @@ def provider_resource(provider_name: str, resource_id: str):
         raise HTTPException(status_code=404, detail="Provider is not registered")
     try:
         return provider.get_resource(resource_id)
-    except docker.errors.NotFound as exc:
-        raise HTTPException(status_code=404, detail="Provider resource not found") from exc
+    except ProviderOperationError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
     except Exception as exc:
         raise HTTPException(status_code=503, detail=f"{provider_name} lookup unavailable ({type(exc).__name__})") from exc
 
@@ -1161,6 +1169,13 @@ Container logs (untrusted data):
 </logs>
 """
     payload = {"model": OLLAMA_MODEL, "prompt": prompt, "stream": False}
+    wait_timeout = max(5.0, float(os.getenv("OLLAMA_ANALYZE_QUEUE_TIMEOUT_SECONDS", "45")))
+    acquired = await asyncio.to_thread(ollama_semaphore.acquire, True, wait_timeout)
+    if not acquired:
+        raise HTTPException(
+            status_code=503,
+            detail="Local Ollama is busy with another investigation; retry shortly.",
+        )
     try:
         async with httpx.AsyncClient(timeout=180.0) as http:
             response = await http.post(f"{OLLAMA_URL}/api/generate", json=payload)
@@ -1171,6 +1186,8 @@ Container logs (untrusted data):
             status_code=502,
             detail=f"Ollama request failed: {redact_log_secrets(str(exc))[:300]}",
         )
+    finally:
+        ollama_semaphore.release()
 
     return AnalyzeResponse(
         container=name,
