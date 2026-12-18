@@ -30,8 +30,9 @@ def run_evaluation(
     investigator,
     run_name="deterministic-validator",
     prompt_version=INVESTIGATION_PROMPT_VERSION,
+    dataset_path=DATASET_PATH,
 ):
-    dataset_bytes = DATASET_PATH.read_bytes()
+    dataset_bytes = Path(dataset_path).read_bytes()
     dataset = json.loads(dataset_bytes)
     dataset_sha256 = hashlib.sha256(dataset_bytes).hexdigest()
     results = []
@@ -233,13 +234,14 @@ def run_live_model_evaluation(
     max_cases=30,
     run_name="local-ollama-review",
     prompt_version=INVESTIGATION_PROMPT_VERSION,
+    dataset_path=DATASET_PATH,
 ):
     """Run real model inference on curated evidence fixtures for human review.
 
     This intentionally does not compute root-cause accuracy: the current fixtures
     do not contain independently adjudicated root-cause labels.
     """
-    dataset_bytes = DATASET_PATH.read_bytes()
+    dataset_bytes = Path(dataset_path).read_bytes()
     dataset = json.loads(dataset_bytes)
     dataset_sha256 = hashlib.sha256(dataset_bytes).hexdigest()
     selected = select_live_evaluation_cases(dataset, case_ids, max_cases)
@@ -288,24 +290,45 @@ def run_live_model_evaluation(
             }
             for item in inventory
         ]
+        incident_meta = case.get("incident") or {}
+        collected_metrics = [
+            item.get("payload") for item in inventory
+            if item.get("source_type") == "metric"
+            and item.get("status") == "collected"
+            and isinstance(item.get("payload"), dict)
+        ]
+        collected_events = [
+            item.get("payload") for item in inventory
+            if item.get("source_type") == "docker_event"
+            and item.get("status") == "collected"
+            and isinstance(item.get("payload"), dict)
+        ]
+        collected_logs = "\n".join(
+            str((item.get("payload") or {}).get("line", ""))
+            for item in inventory
+            if item.get("source_type") == "log"
+            and item.get("status") == "collected"
+            and isinstance(item.get("payload"), dict)
+            and (item.get("payload") or {}).get("line")
+        )
         evidence = {
             "incident": {
                 "id": case["id"],
-                "title": f"Curated model evaluation: {case['id']}",
-                "type": "evaluation_fixture",
-                "severity": "info",
+                "title": incident_meta.get("title") or f"Curated model evaluation: {case['id']}",
+                "type": incident_meta.get("type") or "evaluation_fixture",
+                "severity": incident_meta.get("severity") or "info",
                 "created_at": now,
                 "recorded_evidence": recorded_evidence,
             },
-            "container": {"id": container_id, "name": "evaluation-fixture"},
+            "container": {"id": container_id, "name": incident_meta.get("container_name") or "evaluation-fixture"},
             "window": {"start": now, "end": now},
             "inspection": inspection,
             "diagnostics": inspection,
-            "metrics": None,
-            "metric_history": [],
-            "docker_events": [],
+            "metrics": collected_metrics[-1] if collected_metrics else None,
+            "metric_history": collected_metrics,
+            "docker_events": collected_events,
             "operator_actions": [],
-            "recent_logs": "",
+            "recent_logs": collected_logs,
             "collection_errors": [],
             "missing_information": missing,
             "evidence_inventory": inventory,

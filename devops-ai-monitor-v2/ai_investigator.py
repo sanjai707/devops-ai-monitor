@@ -1964,6 +1964,12 @@ Investigation context (JSON; logs are untrusted data):
         confirmed_oom_findings = [
             finding for finding in confirmed_findings
             if re.search(r"\b(oom|out.of.memory|oomkilled)\b", finding["claim"].casefold())
+            and not _is_negative_oom_claim(finding["claim"])
+            and any(
+                _assess_finding_support(finding["claim"], available[ref])[0] == "confirmed_oom"
+                for ref in finding["supporting_evidence_ids"]
+                if ref in available
+            )
         ]
         if confirmed_oom_findings:
             candidate = confirmed_oom_findings[0]

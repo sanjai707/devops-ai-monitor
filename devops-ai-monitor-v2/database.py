@@ -981,19 +981,41 @@ class IncidentDatabase:
         return [self._knowledge_row(row) for row in rows]
 
     def search_knowledge(self, query, approved_only=True, limit=20):
-        term = f"%{query.strip()}%"
-        approval = "AND approval_status = 'approved'" if approved_only else ""
+        cleaned = query.strip()
+        if not cleaned:
+            return []
+        tokens = []
+        for part in cleaned.replace("_", " ").replace("-", " ").split():
+            token = "".join(ch for ch in part if ch.isalnum())
+            if len(token) >= 2 and token.casefold() not in tokens:
+                tokens.append(token.casefold())
+        search_terms = [cleaned] + [token for token in tokens if token != cleaned.casefold()][:10]
+        approval = "approval_status = 'approved'" if approved_only else "1=1"
         with self.lock, self.connect() as connection:
             rows = connection.execute(
                 f"""
                 SELECT * FROM knowledge_records
-                WHERE (title LIKE ? OR content LIKE ? OR tags LIKE ? OR category LIKE ?)
-                {approval}
-                ORDER BY updated_at DESC LIMIT ?
+                WHERE {approval}
+                ORDER BY updated_at DESC
                 """,
-                (term, term, term, term, limit),
             ).fetchall()
-        return [self._knowledge_row(row) for row in rows]
+        scored = []
+        for row in rows:
+            item = self._knowledge_row(row)
+            haystack = " ".join([
+                item.get("title", ""),
+                item.get("content", ""),
+                item.get("category", ""),
+                " ".join(item.get("tags") or []),
+            ]).casefold()
+            score = 0
+            if cleaned.casefold() in haystack:
+                score += 10
+            score += sum(1 for term in search_terms[1:] if term in haystack)
+            if score > 0:
+                scored.append((score, item.get("updated_at", ""), item))
+        scored.sort(key=lambda entry: (entry[0], entry[1]), reverse=True)
+        return [entry[2] for entry in scored[:limit]]
 
     def knowledge_history(self, knowledge_id):
         with self.lock, self.connect() as connection:
