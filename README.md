@@ -197,7 +197,7 @@ See [SECURITY.md](SECURITY.md) for the full threat model and residual risks.
 
 ## Troubleshooting
 
-- **Upgrading an existing `monitor-data` Docker volume to non-root `appuser`:** Existing volumes created when the container ran as `root` may block SQLite writes. Inspect ownership and adjust with a one-off helper container (`docker run --rm -v <volume>:/data alpine chown -R $(docker exec devops-ai-monitor id -u):$(docker exec devops-ai-monitor id -g) /data`), or recreate the dev volume only if existing incident history is disposable.
+- **Docker volume ownership (`monitor-data`):** Backend and dashboard containers are pinned to non-root UID/GID `10001:10001`, so existing `monitor-data` volumes owned by `10001:10001` remain directly compatible without a `chown` step, and fresh volumes inherit `10001:10001` ownership automatically.
 - **Linux `Ollama` unreachable from container:** Confirm `extra_hosts: ["host.docker.internal:host-gateway"]` is active (included in both Compose files) and that Ollama listens on an interface reachable from the Docker bridge (not solely `127.0.0.1` if firewall/bind restricts it).
 - **`503 Service authentication is not configured`:** `APP_ENV=production` requires a non-empty `API_KEY`.
 - **`401 Unauthorized` from dashboard:** Ensure `BACKEND_API_KEY` is supplied to the `dashboard` service (automatically wired to `API_KEY` in `compose.yaml` for localhost use) or pass `X-API-Key` through your reverse proxy.

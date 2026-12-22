@@ -5,8 +5,8 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
 
 WORKDIR /app/frontend
 
-RUN groupadd --system appuser \
-    && useradd --system --gid appuser --no-create-home --shell /usr/sbin/nologin appuser \
+RUN groupadd --system --gid 10001 appuser \
+    && useradd --system --uid 10001 --gid appuser --no-create-home --shell /usr/sbin/nologin appuser \
     && chown -R appuser:appuser /app
 
 COPY --chown=appuser:appuser serve.py ./

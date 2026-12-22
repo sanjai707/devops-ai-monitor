@@ -12,7 +12,8 @@
 - API-key middleware requires `X-API-Key` (constant-time `hmac.compare_digest`) for all endpoints except `/health`, `/ready`, and CORS `OPTIONS` when `API_KEY` is configured, including sensitive GET routes and container logs. Production mode (`APP_ENV=production`) fails closed without `API_KEY`.
 - `GET /containers/{container_id}/logs` validates `container_id`, caps `tail` at 300 lines / 20 KB, and applies pattern-based secret redaction.
 - Both Compose files isolate `/var/run/docker.sock:ro` inside `tecnativa/docker-socket-proxy:0.3.0` on an internal-only `docker-proxy` network (`CONTAINERS=1`, `EVENTS=1`, `INFO=1`, `PING=1`, `VERSION=1`, `POST=0`).
-- Backend and dashboard containers run as non-root `appuser` with `HEALTHCHECK`, `no-new-privileges:true`, and `cap_drop: [ALL]`.
+- Backend and dashboard containers run as non-root `appuser` (pinned UID/GID `10001:10001`) with `HEALTHCHECK`, `no-new-privileges:true`, and `cap_drop: [ALL]`.
+- Untrusted logs, knowledge, and operator annotations are scanned pre-model to replace instruction-like clauses with `[INJECTION_FILTERED]` while preserving legitimate error text, delimited with explicit data-only boundaries, and checked post-model so echoed injected claims cannot enter confirmed findings or summaries.
 - Structured JSON logs redact known secret patterns; responses include `X-Request-ID` and standard security headers (`X-Content-Type-Options`, `X-Frame-Options`, `Referrer-Policy`, `Cache-Control: no-store`).
 - CORS origins are restricted by `CORS_ALLOWED_ORIGINS`.
 - Remediation execution is disabled by `REMEDIATION_DISABLED=true` by default.
