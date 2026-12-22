@@ -207,7 +207,7 @@ npm run build
 - **Observability & Error Hygiene:** Single-line JSON logs redact secrets, responses include `X-Request-ID` and standard security headers (`X-Content-Type-Options`, `X-Frame-Options`, `Referrer-Policy`, `Cache-Control: no-store`), and errors return a consistent JSON schema without leaking stack traces or internal connection strings.
 - **Rate Limiting, Audit Trail & Metrics:** In-memory sliding-window rate limiting enforces separate limits for standard routes, expensive endpoints, and failed auth attempts (`429` + `Retry-After`; `/health` and `/ready` exempt; keyed by client IP + SHA-256 key fingerprint, never raw key). Security audit events persist in SQLite (`security_audit_events`, pruned by `SECURITY_AUDIT_RETENTION_DAYS`/`MAX_ROWS`) and are readable via protected `GET /audit/security`. Protected `GET /metrics` exports Prometheus counters/histograms/gauges using low-cardinality route templates.
 
-See [SECURITY.md](SECURITY.md) for the full threat model and residual risks.
+See [SECURITY.md](SECURITY.md) for the full threat model and residual risks, [CHANGELOG.md](CHANGELOG.md) for release history, and [RELEASE.md](RELEASE.md) for versioning and the tag-triggered draft release workflow.
 
 ## Troubleshooting
 

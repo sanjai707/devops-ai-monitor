@@ -1,0 +1,101 @@
+name: Draft Release
+
+on:
+  push:
+    tags:
+      - "v*"
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  build-and-sbom:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - name: Check out tagged commit
+        uses: actions/checkout@v4
+
+      - name: Validate SemVer release tag
+        run: |
+          if ! [[ "${GITHUB_REF_NAME}" =~ ^v[0-9]+\.[0-9]+\.[0-9]+([.-][0-9A-Za-z.-]+)?$ ]]; then
+            echo "Tag '${GITHUB_REF_NAME}' is not valid SemVer (expected vMAJOR.MINOR.PATCH)."
+            exit 1
+          fi
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: devops-ai-monitor-v2/frontend/package-lock.json
+
+      - name: Type-check and build frontend
+        working-directory: devops-ai-monitor-v2/frontend
+        run: |
+          npm ci
+          npm run typecheck
+          npm run build
+
+      - name: Build backend and dashboard Docker images
+        run: |
+          docker build -t devops-ai-monitor:${GITHUB_REF_NAME} devops-ai-monitor-v2
+          docker build -t devops-ai-monitor-dashboard:${GITHUB_REF_NAME} devops-ai-monitor-v2/frontend
+
+      - name: Backend container import smoke test
+        run: |
+          docker run --rm --entrypoint python devops-ai-monitor:${GITHUB_REF_NAME} -c "\
+          import main, ai_investigator, evidence_engine, confidence_engine, \
+          recommendation_engine, response_composer, api_protection; \
+          from providers import DockerProvider, KubernetesProvider; \
+          print('release-imports-ok')"
+
+      - name: Generate backend SPDX SBOM
+        uses: anchore/sbom-action@v0
+        with:
+          image: devops-ai-monitor:${GITHUB_REF_NAME}
+          format: spdx-json
+          output-file: sbom-backend-${{ github.ref_name }}.spdx.json
+          upload-artifact: false
+
+      - name: Generate frontend SPDX SBOM
+        uses: anchore/sbom-action@v0
+        with:
+          path: devops-ai-monitor-v2/frontend
+          format: spdx-json
+          output-file: sbom-frontend-${{ github.ref_name }}.spdx.json
+          upload-artifact: false
+
+      - name: Upload release SBOMs
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-sboms-${{ github.ref_name }}
+          path: |
+            sbom-backend-${{ github.ref_name }}.spdx.json
+            sbom-frontend-${{ github.ref_name }}.spdx.json
+          retention-days: 30
+
+  draft-release:
+    needs: build-and-sbom
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Download release SBOMs
+        uses: actions/download-artifact@v4
+        with:
+          name: release-sboms-${{ github.ref_name }}
+          path: release-assets
+
+      - name: Create draft GitHub release
+        uses: softprops/action-gh-release@v2
+        with:
+          draft: true
+          generate_release_notes: true
+          files: |
+            release-assets/*.spdx.json

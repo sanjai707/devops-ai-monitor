@@ -42,3 +42,4 @@ docker run --rm --entrypoint python devops-ai-monitor:local -c \
 - Mock Docker, Ollama, and secret values in unit tests; tests must run offline and deterministically.
 - Update documentation honestly — never claim unimplemented integrations, auth features, or verification steps that were not executed.
 - New API endpoints should remain protected by `API_KEY` middleware, validate inputs strictly, emit consistent JSON errors, and redact sensitive values from logs and model inputs.
+- See [`RELEASE.md`](RELEASE.md) and [`CHANGELOG.md`](CHANGELOG.md) for SemVer versioning and the draft release process.

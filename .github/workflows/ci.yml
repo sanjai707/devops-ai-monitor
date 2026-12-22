@@ -20,6 +20,8 @@ permissions:
 jobs:
   backend-and-compose:
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
     defaults:
       run:
         working-directory: devops-ai-monitor-v2
@@ -79,7 +81,8 @@ jobs:
           import main, ai_investigator, evidence_engine, confidence_engine, \
           recommendation_engine, response_composer, monitor, \
           docker_event_collector, followup_collector, database, telemetry, \
-          thresholds, evaluation, incident_manager; \
+          thresholds, evaluation, incident_manager, api_protection; \
+          from providers import DockerProvider, KubernetesProvider; \
           print('backend-imports-ok')"
 
       - name: Backend container startup and health smoke test
@@ -107,6 +110,8 @@ jobs:
 
   frontend-and-browser:
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
     defaults:
       run:
         working-directory: devops-ai-monitor-v2/frontend
@@ -154,3 +159,82 @@ jobs:
             test-results
           if-no-files-found: ignore
           retention-days: 7
+
+  security-and-supply-chain:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - name: Check out repository (full history for secret scan)
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Secret scanning (gitleaks)
+        uses: gitleaks/gitleaks-action@v2
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Audit Python dependencies (pip-audit)
+        working-directory: devops-ai-monitor-v2
+        run: |
+          python -m pip install --upgrade pip pip-audit
+          pip-audit -r requirements.txt --format json --output pip-audit-report.json || true
+          pip-audit -r requirements.txt
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: devops-ai-monitor-v2/frontend/package-lock.json
+
+      - name: Audit frontend production dependencies (npm audit)
+        working-directory: devops-ai-monitor-v2/frontend
+        run: npm audit --omit=dev --audit-level=high
+
+      - name: Build backend Docker image for scanning and SBOM
+        working-directory: devops-ai-monitor-v2
+        run: docker build -t devops-ai-monitor:scan .
+
+      - name: Scan backend image vulnerabilities (Trivy)
+        uses: aquasecurity/trivy-action@0.29.0
+        with:
+          image-ref: devops-ai-monitor:scan
+          format: table
+          severity: CRITICAL,HIGH
+          ignore-unfixed: true
+          exit-code: "1"
+
+      - name: Generate backend image SPDX SBOM
+        uses: anchore/sbom-action@v0
+        with:
+          image: devops-ai-monitor:scan
+          format: spdx-json
+          output-file: sbom-backend.spdx.json
+          upload-artifact: false
+
+      - name: Generate frontend lockfile SPDX SBOM
+        uses: anchore/sbom-action@v0
+        with:
+          path: devops-ai-monitor-v2/frontend
+          format: spdx-json
+          output-file: sbom-frontend.spdx.json
+          upload-artifact: false
+
+      - name: Upload SBOM and audit artifacts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: supply-chain-reports
+          path: |
+            sbom-backend.spdx.json
+            sbom-frontend.spdx.json
+            devops-ai-monitor-v2/pip-audit-report.json
+          if-no-files-found: warn
+          retention-days: 14
