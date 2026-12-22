@@ -1452,3 +1452,9 @@ class IncidentDatabase:
                 """,
                 (status, error_details[:1000], retry_at, now, investigation_id),
             )
+
+    def health_check(self):
+        """Verify SQLite connectivity for readiness probes."""
+        with self.lock, self.connect() as connection:
+            row = connection.execute("SELECT 1").fetchone()
+            return bool(row and row[0] == 1)

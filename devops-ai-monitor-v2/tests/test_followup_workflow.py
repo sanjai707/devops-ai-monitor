@@ -100,13 +100,15 @@ def incident_record():
 
 class FollowupWorkflowTests(unittest.TestCase):
     def test_backend_image_copies_followup_collector_module(self):
-        dockerfile = Path(__file__).resolve().parents[1] / "Dockerfile"
+        project_root = Path(__file__).resolve().parents[1]
+        dockerfile = project_root / "Dockerfile"
         copy_instructions = [
             line for line in dockerfile.read_text(encoding="utf-8").splitlines()
             if line.startswith("COPY ")
         ]
+        self.assertTrue((project_root / "followup_collector.py").is_file())
         self.assertTrue(any(
-            "followup_collector.py" in instruction
+            "followup_collector.py" in instruction or "*.py" in instruction
             for instruction in copy_instructions
         ))
 

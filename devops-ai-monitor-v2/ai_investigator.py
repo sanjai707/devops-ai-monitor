@@ -108,15 +108,19 @@ SECRET_PATTERNS = (
     re.compile(r"(?i)\b(bearer)\s+[A-Za-z0-9._~+/-]+=*"),
     re.compile(r"(?i)\b(basic)\s+[A-Za-z0-9+/=]{8,}"),
     re.compile(
-        r"(?i)(password|passwd|secret|token|api[_-]?key|authorization|credential)"
+        r"(?i)\b(authorization)(\s*:\s*)(?:(?:bearer|basic|token|apikey|digest)\s+)?[^\r\n,;\"']+"
+    ),
+    re.compile(
+        r"(?i)(password|passwd|secret|token|api[_-]?key|x-api-key|authorization|credential)"
         r"(\s*[=:]\s*)([\"']?)[^\s,;\"']+"
     ),
-    re.compile(r"(?i)(https?://)[^/@\s:]+:[^/@\s]+@"),
+    re.compile(r"(?i)([a-z][a-z0-9+.-]*://)[^/@\s:]*:[^/@\s]+@"),
     re.compile(r"\b[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\b"),
     re.compile(r"\b(?:AKIA|ASIA)[A-Z0-9]{16}\b"),
     re.compile(
         r"-----BEGIN [^-]*PRIVATE KEY-----[\s\S]*?-----END [^-]*PRIVATE KEY-----"
     ),
+    re.compile(r"\b(?:sk-[A-Za-z0-9_-]{16,}|gh[pousr]_[A-Za-z0-9]{20,}|xox[baprs]-[A-Za-z0-9-]{10,})\b"),
 )
 
 
@@ -138,10 +142,12 @@ def redact_log_secrets(log_text):
     redacted = SECRET_PATTERNS[0].sub(r"\1 [REDACTED]", redacted)
     redacted = SECRET_PATTERNS[1].sub(r"\1 [REDACTED]", redacted)
     redacted = SECRET_PATTERNS[2].sub(r"\1\2[REDACTED]", redacted)
-    redacted = SECRET_PATTERNS[3].sub(r"\1[REDACTED]@", redacted)
-    redacted = SECRET_PATTERNS[4].sub("[REDACTED_JWT]", redacted)
-    redacted = SECRET_PATTERNS[5].sub("[REDACTED_AWS_KEY]", redacted)
-    redacted = SECRET_PATTERNS[6].sub("[REDACTED_PRIVATE_KEY]", redacted)
+    redacted = SECRET_PATTERNS[3].sub(r"\1\2[REDACTED]", redacted)
+    redacted = SECRET_PATTERNS[4].sub(r"\1[REDACTED]@", redacted)
+    redacted = SECRET_PATTERNS[5].sub("[REDACTED_JWT]", redacted)
+    redacted = SECRET_PATTERNS[6].sub("[REDACTED_AWS_KEY]", redacted)
+    redacted = SECRET_PATTERNS[7].sub("[REDACTED_PRIVATE_KEY]", redacted)
+    redacted = SECRET_PATTERNS[8].sub("[REDACTED_TOKEN]", redacted)
     return redacted
 
 SENSITIVE_FIELD_PATTERN = re.compile(

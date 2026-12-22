@@ -31,7 +31,7 @@ export function ContainerTable({ containers, metrics, diagnostics, selectedId, l
           <p className="section-description">Infrastructure inventory and current resource usage.</p>
         </div>
         <div className="table-controls">
-          <label className="search-field"><Search size={15} /><input value={search} onChange={(event) => setSearch(event.target.value)} placeholder="Search containers" /></label>
+          <label className="search-field"><Search size={15} aria-hidden="true" /><input aria-label="Search containers" value={search} onChange={(event) => setSearch(event.target.value)} placeholder="Search containers" /></label>
           <select aria-label="Filter containers by status" value={statusFilter} onChange={(event) => setStatusFilter(event.target.value)}>
             <option value="all">All statuses</option>
             <option value="running">Running</option>
@@ -41,8 +41,8 @@ export function ContainerTable({ containers, metrics, diagnostics, selectedId, l
         </div>
       </div>
       <div className="table-wrap">
-        <table>
-          <thead><tr><th>Container</th><th>Status</th><th>Health</th><th>CPU</th><th>Memory</th><th>Restarts</th><th>Last updated</th><th /></tr></thead>
+        <table aria-busy={loading}>
+          <thead><tr><th scope="col">Container</th><th scope="col">Status</th><th scope="col">Health</th><th scope="col">CPU</th><th scope="col">Memory</th><th scope="col">Restarts</th><th scope="col">Last updated</th><th scope="col"><span className="sr-only">Inspect</span></th></tr></thead>
           <tbody>
             {filtered.map((container) => {
               const metric = metrics[container.id]

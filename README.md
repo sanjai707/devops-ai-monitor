@@ -1,0 +1,209 @@
+# DevOps AI Monitor v2
+
+Read-only Docker container monitoring, SQLite incident management, and evidence-grounded investigation powered by a local Ollama model (`qwen2.5:3b`).
+
+> **Scope honesty:** This repository provides a working **Docker Engine** monitoring and local AI analysis platform. Kubernetes and AWS adapters are disabled placeholders (`unconfigured` status only), and there is no built-in user login, RBAC, MFA, or TLS termination.
+
+## Architecture
+
+```mermaid
+flowchart LR
+  Browser["Operator Browser"] --> Dashboard["Dashboard Proxy (serve.py, :3000)"]
+  Dashboard -->|"/api -> backend"| API["FastAPI Backend (:8000)"]
+  API --> DB[("SQLite Volume (/data/incidents.db)")]
+  API -->|"DOCKER_HOST TCP"| Proxy["docker-socket-proxy (read-only allowlist)"]
+  Proxy -->|"RO socket mount"| Sock["/var/run/docker.sock"]
+  API -->|"HTTP"| Ollama["Local Ollama (qwen2.5:3b)"]
+  API -.->|"Optional OTEL_ENABLED=true"| OTel["OTLP Collector -> Prometheus -> Grafana"]
+```
+
+- **Backend (`devops-ai-monitor-v2/`):** FastAPI service, 10-second Docker polling loop, Docker lifecycle event collector, SQLite persistence (`database.py`), sequential investigation worker (`ai_investigator.py`), and deterministic verification engines (`evidence_engine.py`, `confidence_engine.py`, `recommendation_engine.py`, `response_composer.py`).
+- **Docker Socket Isolation:** Compose places `tecnativa/docker-socket-proxy:0.3.0` on an internal-only Docker network (`docker-proxy`) with `CONTAINERS=1`, `EVENTS=1`, `INFO=1`, `PING=1`, `VERSION=1`, and `POST=0` plus all mutating/unrelated groups disabled. The API container runs as non-root `appuser` without a direct socket mount.
+- **Frontend (`devops-ai-monitor-v2/frontend/`):** React + Vite + TypeScript dashboard served by a lightweight non-root Python reverse proxy (`serve.py`) that serves static assets from `dist/` and proxies `/api/*` to the backend.
+- **Optional Telemetry (`--profile telemetry`):** OpenTelemetry Collector, Prometheus (7-day retention), and Grafana bound to `127.0.0.1`.
+
+## Prerequisites
+
+- **Docker Engine** with Compose plugin (Docker Desktop on Windows/macOS, or Docker Engine + `docker-compose-plugin` on Linux)
+- **Ollama** running locally on the host with `qwen2.5:3b` pulled (`ollama pull qwen2.5:3b`)
+- **Python 3.12** (for running backend tests/dev directly)
+- **Node.js 22** and **npm** (for building the frontend bundle)
+
+## Quick Start (Docker Compose)
+
+Run commands from the repository root.
+
+### Windows (PowerShell)
+
+```powershell
+# 1. Build frontend static assets
+Push-Location devops-ai-monitor-v2/frontend
+npm.cmd ci
+npm.cmd run build
+Pop-Location
+
+# 2. Configure local environment (safe defaults, no secrets committed)
+if (!(Test-Path devops-ai-monitor-v2/.env)) {
+  Copy-Item devops-ai-monitor-v2/.env.example devops-ai-monitor-v2/.env
+}
+
+# 3. Start core stack (socket proxy + backend API + dashboard)
+Push-Location devops-ai-monitor-v2
+docker compose up --build -d
+docker compose ps
+Pop-Location
+```
+
+### Linux / macOS
+
+```bash
+# 1. Build frontend static assets
+(cd devops-ai-monitor-v2/frontend && npm ci && npm run build)
+
+# 2. Configure local environment
+[ -f devops-ai-monitor-v2/.env ] || cp devops-ai-monitor-v2/.env.example devops-ai-monitor-v2/.env
+
+# 3. Start core stack (extra_hosts maps host.docker.internal via host-gateway on Linux)
+(cd devops-ai-monitor-v2 && docker compose up --build -d && docker compose ps)
+```
+
+Services bind strictly to loopback:
+- Dashboard: `http://127.0.0.1:3000`
+- Backend API: `http://127.0.0.1:8000` (Swagger UI at `/docs` when unauthenticated local dev is active)
+- Health / Readiness: `http://127.0.0.1:8000/health` and `http://127.0.0.1:8000/ready`
+
+### Production Compose Mode
+
+`compose.production.yaml` sets `APP_ENV=production`, requires `OLLAMA_URL`, `CORS_ALLOWED_ORIGINS`, and `API_KEY`, and fails closed (refuses startup / returns `503`) if `API_KEY` is missing. Place a TLS-terminating, authenticating reverse proxy in front before exposing to any network beyond loopback.
+
+```bash
+cd devops-ai-monitor-v2
+docker compose -f compose.production.yaml up --build -d
+```
+
+### Optional OpenTelemetry Profile
+
+Set `OTEL_ENABLED=true` and replace `GRAFANA_ADMIN_PASSWORD` in `devops-ai-monitor-v2/.env`, then:
+
+```bash
+cd devops-ai-monitor-v2
+docker compose --profile telemetry up --build -d
+```
+
+Loopback ports: Grafana `127.0.0.1:3001`, Prometheus `127.0.0.1:9090`, OTLP/HTTP `127.0.0.1:4318`.
+
+## Local Development (Without Docker)
+
+### Backend
+
+```bash
+cd devops-ai-monitor-v2
+python -m pip install -r requirements.txt
+# Set INCIDENT_DB_PATH to a writable local path, e.g. ./local-incidents.db
+uvicorn main:app --host 127.0.0.1 --port 8000 --reload
+```
+
+### Frontend
+
+```bash
+cd devops-ai-monitor-v2/frontend
+npm ci
+VITE_BACKEND_PROXY_TARGET=http://127.0.0.1:8000 npm run dev -- --host 127.0.0.1
+```
+
+On Windows PowerShell:
+
+```powershell
+Set-Location devops-ai-monitor-v2/frontend
+$env:VITE_BACKEND_PROXY_TARGET = "http://127.0.0.1:8000"
+npm.cmd run dev -- --host 127.0.0.1
+```
+
+## Environment Variables
+
+Configure these in `devops-ai-monitor-v2/.env` (never commit `.env`). See [`.env.example`](devops-ai-monitor-v2/.env.example).
+
+| Variable | Default | Purpose |
+| --- | --- | --- |
+| `APP_ENV` | `local` | Runtime environment (`local`, `production`). Production fails closed without `API_KEY`. |
+| `API_KEY` | empty | Shared key required in `X-API-Key` for all routes except `/health`, `/ready`, and CORS `OPTIONS`. Mandatory in production. |
+| `BACKEND_API_KEY` | empty (`compose.yaml` forwards `API_KEY`) | Server-side key injected by `frontend/serve.py` for `/api/*` requests when caller omits `X-API-Key`. Leave unset for untrusted production exposure. |
+| `OLLAMA_URL` | `http://host.docker.internal:11434` | Local Ollama HTTP endpoint. |
+| `OLLAMA_MODEL` | `qwen2.5:3b` | Ollama model tag used for investigations and `/analyze`. |
+| `DOCKER_HOST` | `tcp://docker-socket-proxy:2375` (in Compose) | Docker Engine endpoint used by `docker.from_env()`. |
+| `LOG_TAIL_DEFAULT` | `150` | Default line count for `/containers/{id}/logs` (capped at `300`). |
+| `LOG_LEVEL` | `INFO` | Backend JSON log level (`DEBUG`, `INFO`, `WARNING`, `ERROR`, `CRITICAL`). |
+| `MONITOR_POLL_INTERVAL_SECONDS` | `10` | Interval between Docker polling cycles. |
+| `CPU_WARNING_PERCENT` / `CPU_CRITICAL_PERCENT` | `80` / `95` | CPU incident thresholds. |
+| `MEMORY_WARNING_PERCENT` / `MEMORY_CRITICAL_PERCENT` | `85` / `95` | Memory incident thresholds. |
+| `INCIDENT_DB_PATH` | `/data/incidents.db` | SQLite database file path. |
+| `INVESTIGATION_MAX_ATTEMPTS` | `2` | Maximum investigation retries per incident. |
+| `INVESTIGATION_RETRY_COOLDOWN_SECONDS` | `60` | Delay before retrying a failed investigation. |
+| `INVESTIGATION_TIMEOUT_SECONDS` | `180` | Timeout per Ollama investigation request. |
+| `INVESTIGATION_WINDOW_BEFORE_SECONDS` / `AFTER_SECONDS` | `600` / `300` | Bounded evidence window around incident creation (max 15 min total). |
+| `DOCKER_EVENT_RETENTION_DAYS` | `14` | Retention window for stored Docker lifecycle events. |
+| `METRIC_RETENTION_DAYS` | `7` | Retention window for stored container metrics. |
+| `REMEDIATION_DISABLED` | `true` | Keeps `/remediation/read-only-check` disabled unless explicitly turned on. |
+| `CORS_ALLOWED_ORIGINS` | `http://127.0.0.1:3000,http://localhost:3000` | Comma-separated allowed browser origins. |
+| `KUBERNETES_ENABLED` / `AWS_ENABLED` | `false` | Status flags for unimplemented provider adapters. |
+| `OTEL_ENABLED` | `false` | Enables optional OpenTelemetry tracing and metrics export. |
+| `OTEL_EXPORTER_OTLP_ENDPOINT` | `http://otel-collector:4318` | OTLP/HTTP collector endpoint when telemetry is enabled. |
+| `OTEL_SERVICE_NAME` | `devops-ai-monitor-api` | OpenTelemetry service name resource attribute. |
+| `OTEL_DEPLOYMENT_ENVIRONMENT` | `local` | OpenTelemetry deployment environment attribute. |
+| `OTEL_SEMCONV_STABILITY_OPT_IN` | `http` | OpenTelemetry HTTP semantic convention flag. |
+| `GRAFANA_ADMIN_USER` / `GRAFANA_ADMIN_PASSWORD` | `admin` / placeholder | Grafana credentials for the optional telemetry profile. |
+
+## Testing & Verification
+
+Run from `devops-ai-monitor-v2/`:
+
+```bash
+# Python syntax compilation
+python -m compileall -q .
+
+# Backend unit and hardening test suite (no real Docker/Ollama/secrets required)
+python -m unittest discover -s tests -p "test_*.py" -v
+
+# Deterministic validator evaluation
+python scripts/evaluate_validator.py --output reports/deterministic-evaluation.json
+
+# Compose config validation
+docker compose config --quiet
+docker compose --profile telemetry config --quiet
+OLLAMA_URL=http://127.0.0.1:11434 CORS_ALLOWED_ORIGINS=http://127.0.0.1:3000 API_KEY=placeholder \
+  docker compose -f compose.production.yaml config --quiet
+
+# Docker image builds and import smoke test
+docker build -t devops-ai-monitor:local .
+docker run --rm --entrypoint python devops-ai-monitor:local -c \
+  "import main, ai_investigator, evidence_engine, confidence_engine, recommendation_engine, response_composer; print('ok')"
+```
+
+Run from `devops-ai-monitor-v2/frontend/`:
+
+```bash
+npm run typecheck
+npm run build
+```
+
+## Security Model
+
+- **Authentication:** When `API_KEY` is configured, every route except `/health`, `/ready`, and CORS `OPTIONS` requires `X-API-Key`, checked via constant-time `hmac.compare_digest`. In `APP_ENV=production`, a missing `API_KEY` fails closed (startup error and `503` middleware response).
+- **Log Redaction & Bounds:** `GET /containers/{container_id}/logs` validates `container_id`, caps `tail` at `300` lines and payload at `20,000` bytes, and applies pattern-based secret redaction (`Bearer`, `Basic`, `Authorization`, `password`, `api_key`, `X-API-Key`, URL credentials, JWTs, AWS keys, PEM private keys, and common token prefixes).
+- **Docker Exposure:** `docker-socket-proxy` blocks `POST`/mutating/unrelated Docker Engine endpoints on an internal network. Backend and dashboard run as non-root `appuser` with `no-new-privileges:true` and `cap_drop: [ALL]`.
+- **Observability & Error Hygiene:** Single-line JSON logs redact secrets, responses include `X-Request-ID` and standard security headers (`X-Content-Type-Options`, `X-Frame-Options`, `Referrer-Policy`, `Cache-Control: no-store`), and errors return a consistent JSON schema without leaking stack traces or internal connection strings.
+
+See [SECURITY.md](SECURITY.md) for the full threat model and residual risks.
+
+## Troubleshooting
+
+- **Upgrading an existing `monitor-data` Docker volume to non-root `appuser`:** Existing volumes created when the container ran as `root` may block SQLite writes. Inspect ownership and adjust with a one-off helper container (`docker run --rm -v <volume>:/data alpine chown -R $(docker exec devops-ai-monitor id -u):$(docker exec devops-ai-monitor id -g) /data`), or recreate the dev volume only if existing incident history is disposable.
+- **Linux `Ollama` unreachable from container:** Confirm `extra_hosts: ["host.docker.internal:host-gateway"]` is active (included in both Compose files) and that Ollama listens on an interface reachable from the Docker bridge (not solely `127.0.0.1` if firewall/bind restricts it).
+- **`503 Service authentication is not configured`:** `APP_ENV=production` requires a non-empty `API_KEY`.
+- **`401 Unauthorized` from dashboard:** Ensure `BACKEND_API_KEY` is supplied to the `dashboard` service (automatically wired to `API_KEY` in `compose.yaml` for localhost use) or pass `X-API-Key` through your reverse proxy.
+- **Windows `npm` execution policy error:** Use `npm.cmd` instead of `npm` in PowerShell.
+
+## Limitations & Roadmap
+
+- **Known limitations:** Single-node SQLite storage; shared API key only (no user accounts, RBAC, MFA, or signed audit identities); no built-in TLS termination or rate limiting; pattern-based secret redaction is not exhaustive; `docker-socket-proxy` with `CONTAINERS=1` still exposes container inspect payloads (including environment variables) to the proxy/backend trust boundary even though the app never collects or stores container env vars; AI findings are advisory hypotheses, not authoritative root-cause proof.
+- **Planned roadmap:** Authenticated reverse proxy / OIDC identity integration, PostgreSQL storage option for multi-replica deployments, read-only Kubernetes adapter, trace storage backend for OpenTelemetry, and independently labeled root-cause evaluation benchmarks.

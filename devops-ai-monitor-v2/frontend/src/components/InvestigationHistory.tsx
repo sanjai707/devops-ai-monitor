@@ -16,9 +16,9 @@ export function InvestigationHistory({ investigations, loading, selectedId, onSe
       <div className="panel-header">
         <div><p className="eyebrow">AUDIT TRAIL</p><h2><History size={18} /> Investigation history</h2></div>
       </div>
-      <div className="history-list">
+      <div className="history-list" aria-busy={loading}>
         {investigations.map((item) => (
-          <button key={item.id} className={`history-item ${selectedId === item.incident_id ? 'history-selected' : ''}`} onClick={() => onSelect(item.incident_id)}>
+          <button key={item.id} type="button" aria-pressed={selectedId === item.incident_id} className={`history-item ${selectedId === item.incident_id ? 'history-selected' : ''}`} onClick={() => onSelect(item.incident_id)}>
             <span className="history-index">#{item.incident_id}</span>
             <span className="history-summary"><strong>{item.summary || `Incident investigation ${item.status}`}</strong><small>{item.model_name || 'Queued'} · {formatDate(item.investigated_at || item.created_at)}</small></span>
             {item.confidence && <span className={`confidence confidence-${item.confidence}`}>{item.confidence}</span>}

@@ -9,7 +9,11 @@
 - Environment variable values are not included in investigation evidence.
 - The direct `/analyze` path redacts known secret patterns from both Docker diagnostics and logs before constructing the Ollama prompt, caps the input at 300 lines / 20 KB, and returns a summary of the categories and limits sent without returning raw logs.
 - Investigation remediation is advisory and never executed by the dashboard.
-- Optional `API_KEY` middleware can require `X-API-Key` for mutations and knowledge endpoints.
+- API-key middleware requires `X-API-Key` (constant-time `hmac.compare_digest`) for all endpoints except `/health`, `/ready`, and CORS `OPTIONS` when `API_KEY` is configured, including sensitive GET routes and container logs. Production mode (`APP_ENV=production`) fails closed without `API_KEY`.
+- `GET /containers/{container_id}/logs` validates `container_id`, caps `tail` at 300 lines / 20 KB, and applies pattern-based secret redaction.
+- Both Compose files isolate `/var/run/docker.sock:ro` inside `tecnativa/docker-socket-proxy:0.3.0` on an internal-only `docker-proxy` network (`CONTAINERS=1`, `EVENTS=1`, `INFO=1`, `PING=1`, `VERSION=1`, `POST=0`).
+- Backend and dashboard containers run as non-root `appuser` with `HEALTHCHECK`, `no-new-privileges:true`, and `cap_drop: [ALL]`.
+- Structured JSON logs redact known secret patterns; responses include `X-Request-ID` and standard security headers (`X-Content-Type-Options`, `X-Frame-Options`, `Referrer-Policy`, `Cache-Control: no-store`).
 - CORS origins are restricted by `CORS_ALLOWED_ORIGINS`.
 - Remediation execution is disabled by `REMEDIATION_DISABLED=true` by default.
 - Investigation follow-up collection accepts only two server-side allowlisted read-only Docker API operations: bounded lifecycle events and bounded timestamped logs. It never accepts shell commands or state-changing Docker actions.
@@ -78,16 +82,14 @@ VERIFIED LIMITATIONS:
   empty `API_KEY`; this verifies the allowlisted collection path, not operator
   authentication or the dashboard button's browser workflow.
 
+- `GET /health` sanitizes dependency error strings; `GET /ready` verifies security configuration and SQLite connectivity.
+- See the repository root [`SECURITY.md`](../../SECURITY.md) for the consolidated security policy and residual risk list.
+
 ## Runtime authentication audit
 
-- Local Compose: `API_KEY=""`, so optional API-key middleware is not enforcing
-  authentication. This was observed directly with unauthenticated mutation and
-  knowledge calls receiving application responses rather than `401`.
-- Production Compose: `API_KEY` is mandatory and can be tested through the
-  middleware unit gate. A real secrets-bearing production deployment was not
-  exposed or claimed.
-- The browser had no credential prompt or identity session. It does not
-  implement login, MFA or RBAC.
+- Local Compose (`compose.yaml`): `API_KEY` defaults to empty for local development; setting `API_KEY` in `.env` enforces auth across protected GET/POST/PUT routes and forwards `BACKEND_API_KEY` server-side from the localhost-bound dashboard proxy.
+- Production Compose (`compose.production.yaml`): sets `APP_ENV=production`, requires `API_KEY`, and fails closed at startup and in middleware if absent. `BACKEND_API_KEY` defaults to empty in production so unauthenticated callers cannot inherit credentials from the dashboard proxy.
+- The browser has no credential login prompt, user identity session, MFA, or RBAC.
 
 ## OpenTelemetry local profile
 

@@ -27,6 +27,13 @@ body { margin: 0; min-width: 0; min-height: 100vh; background: #090d13; }
 button, input, select { font: inherit; }
 button { cursor: pointer; }
 button:disabled { opacity: .48; cursor: not-allowed; }
+button:focus-visible, input:focus-visible, select:focus-visible, summary:focus-visible, a:focus-visible {
+  outline: 2px solid var(--blue);
+  outline-offset: 2px;
+}
+.search-field:focus-within, .select-with-icon:focus-within {
+  border-color: var(--blue);
+}
 
 .app-shell { min-height: 100vh; }
 .sidebar { position: fixed; inset: 0 auto 0 0; z-index: 20; display: flex; width: 238px; flex-direction: column; border-right: 1px solid var(--border-soft); background: #0b1017; padding: 24px 14px 18px; }
@@ -362,3 +369,8 @@ tbody tr:hover { background: #121a24; }
 .followup-history-card p { margin: 0; color: #b7c3d0; font-size: 9px; line-height: 1.55; }
 .followup-history-card small { color: #7d8da1; font-size: 8px; line-height: 1.5; overflow-wrap: anywhere; }
 .followup-history-card .followup-history-limitation { color: #e5bd67; }
+
+@media (prefers-reduced-motion: reduce) {
+  html { scroll-behavior: auto; }
+  .pulse-dot, .spin, .loader { animation: none; }
+}

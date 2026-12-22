@@ -47,8 +47,8 @@ export function IncidentCenter({ incidents, loading, selectedId, busyId, onSelec
         </div>
       </div>
       <div className="table-wrap">
-        <table>
-          <thead><tr><th>Incident</th><th>Severity</th><th>Status</th><th>Created</th><th>Acknowledgement</th><th>Actions</th></tr></thead>
+        <table aria-busy={loading}>
+          <thead><tr><th scope="col">Incident</th><th scope="col">Severity</th><th scope="col">Status</th><th scope="col">Created</th><th scope="col">Acknowledgement</th><th scope="col">Actions</th></tr></thead>
           <tbody>
             {filtered.map((incident) => (
               <tr key={incident.id} className={selectedId === incident.id ? 'selected-row' : ''} onClick={() => onSelect(incident)}>

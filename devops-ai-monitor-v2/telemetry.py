@@ -157,7 +157,7 @@ def configure_telemetry(app):
         tracer_provider=tracer_provider,
         meter_provider=meter_provider,
         server_request_hook=_sanitize_server_request,
-        excluded_urls="/health,/telemetry/status",
+        excluded_urls="/health,/ready,/telemetry/status",
     )
     httpx_instrumentor = HTTPXClientInstrumentor()
     httpx_instrumentor.instrument(

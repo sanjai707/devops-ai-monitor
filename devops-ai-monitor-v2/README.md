@@ -68,8 +68,8 @@ claim, and refusal to promote a single-source causal hypothesis.
 From the project directory, build the Vite dashboard bundle once, then start both Compose services:
 
 ```powershell
-cd D:\devops-ai-monitor-v2\devops-ai-monitor-v2\frontend
-npm.cmd install
+cd devops-ai-monitor-v2/frontend
+npm.cmd ci
 npm.cmd run build
 cd ..
 docker compose up --build -d
@@ -80,7 +80,7 @@ The NOC dashboard is available at http://127.0.0.1:3000. The lightweight fronten
 
 The dashboard includes a live container inventory and details, CPU/memory history charts, cumulative network byte totals, incident filters and lifecycle actions, and AI investigation results/history. It reads all operational data from the existing FastAPI APIs; it does not implement monitoring logic or execute remediation in the browser. The frontend API base defaults to `/api`; in Compose, `BACKEND_API_URL` configures the server-side proxy target.
 
-To run the Vite development server directly on Windows, from `D:\devops-ai-monitor-v2\devops-ai-monitor-v2\frontend`:
+To run the Vite development server directly on Windows, from `devops-ai-monitor-v2/frontend`:
 
 ```powershell
 npm.cmd install
@@ -108,12 +108,7 @@ authentication, remediation and staged investigation follow-up collection.
 The Playwright browser test exercises incident acknowledgement and evidence
 follow-up approval against a mocked API to verify dashboard interaction. Local
 API tests cover the real backend collection/reassessment path; full live browser
-approval is a separate runtime verification gate. CI runs backend tests,
-frontend type-check/build, browser tests, and both Compose configuration checks.
-The latest local run on 2026-11-26 passed 44 backend tests, Python compilation,
-frontend type-check/build, and core, telemetry and production Compose
-configuration validation. The count is a point-in-time result; use the command
-above for the current suite.
+approval is a separate runtime verification gate. CI runs backend tests, Docker image build and import/health smoke tests, frontend type-check/build, browser tests, and Compose configuration checks (normal, telemetry, and production). Run the commands above for the current test results.
 
 Run the deterministic 30-case evidence-validator evaluation without Ollama:
 `python scripts/evaluate_validator.py --output reports/deterministic-evaluation.json`
@@ -308,14 +303,15 @@ Invoke-RestMethod -Method Post http://127.0.0.1:8000/incidents/1/resolve
 SQLite persists in the `monitor-data` Docker named volume at `/data/incidents.db`. Rebuild and restart with:
 
 ```powershell
-cd D:\devops-ai-monitor-v2\devops-ai-monitor-v2
+cd devops-ai-monitor-v2
 docker compose up --build -d
 docker compose ps
 ```
 
 ## Security
-- API binds to `127.0.0.1:8000`.
-- Dashboard binds to `127.0.0.1:3000`.
-- Docker socket access is powerful. This app currently implements read-only operations; do not expose it publicly.
-- Secret redaction is pattern-based rather than exhaustive. Review sensitive data handling before relying on any model output; unknown secret formats or personal data may not be detected.
-- Treat AI output as a hypothesis, not an authoritative incident finding. Require human approval for remediation.
+- Full architecture, env-var reference, and setup guide live in the repository root [`README.md`](../README.md) and [`SECURITY.md`](../SECURITY.md).
+- API and dashboard bind to `127.0.0.1` by default.
+- Docker Engine access is routed through a read-only `docker-socket-proxy` on an internal-only Docker network (`POST=0`, mutating endpoints blocked).
+- When `API_KEY` is configured, all endpoints except `/health`, `/ready`, and CORS `OPTIONS` require `X-API-Key` verified with constant-time comparison. `APP_ENV=production` fails closed without `API_KEY`.
+- `GET /containers/{container_id}/logs` validates `container_id`, caps `tail` at 300 lines / 20 KB, and applies pattern-based secret redaction.
+- Secret redaction is pattern-based rather than exhaustive. Treat AI output as a hypothesis requiring human approval for remediation.

@@ -3,7 +3,7 @@
 ## Local startup
 
 ```powershell
-cd D:\devops-ai-monitor-v2\devops-ai-monitor-v2
+cd devops-ai-monitor-v2
 docker compose config --quiet
 docker compose up --build -d
 ```

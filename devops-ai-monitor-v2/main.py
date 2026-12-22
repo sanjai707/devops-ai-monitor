@@ -1,14 +1,24 @@
+import contextvars
+import hmac
+import json
+import logging
 import os
+import re
+import time
+import uuid
 from contextlib import asynccontextmanager
 from datetime import datetime, timedelta, timezone
 from typing import Literal
 from typing import Optional
+from urllib.parse import urlsplit
 
 import docker
 import httpx
-from fastapi import FastAPI, HTTPException, Query
+from fastapi import FastAPI, HTTPException, Query, Request
+from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field
+from starlette.exceptions import HTTPException as StarletteHTTPException
 from starlette.responses import JSONResponse
 
 from ai_investigator import (
@@ -34,9 +44,155 @@ from followup_collector import (
 APP_NAME = "DevOps AI Monitor"
 OLLAMA_URL = os.getenv("OLLAMA_URL", "http://host.docker.internal:11434")
 OLLAMA_MODEL = os.getenv("OLLAMA_MODEL", "qwen2.5:3b")
-LOG_TAIL_DEFAULT = int(os.getenv("LOG_TAIL_DEFAULT", "150"))
+LOG_TAIL_MAX = 300
+LOG_MAX_BYTES = 20_000
+LOG_TAIL_DEFAULT = min(max(int(os.getenv("LOG_TAIL_DEFAULT", "150")), 1), LOG_TAIL_MAX)
 ANALYZE_MAX_LOG_LINES = 300
 ANALYZE_MAX_LOG_BYTES = 20_000
+PUBLIC_PATHS = frozenset({"/health", "/ready"})
+PRODUCTION_ENVIRONMENTS = frozenset({"prod", "production"})
+CONTAINER_ID_PATTERN = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$")
+REQUEST_ID_PATTERN = re.compile(r"^[A-Za-z0-9._-]{1,64}$")
+
+_request_id_var: contextvars.ContextVar[str] = contextvars.ContextVar(
+    "request_id", default="-"
+)
+
+
+class JsonLogFormatter(logging.Formatter):
+    """Emit single-line JSON logs with secret redaction and request correlation."""
+
+    def format(self, record: logging.LogRecord) -> str:
+        payload = {
+            "timestamp": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+            "level": record.levelname,
+            "logger": record.name,
+            "request_id": getattr(record, "request_id", _request_id_var.get()),
+            "message": redact_log_secrets(record.getMessage()),
+        }
+        for key in ("method", "path", "status_code", "duration_ms"):
+            value = getattr(record, key, None)
+            if value is not None:
+                payload[key] = value
+        if record.exc_info and record.exc_info[0] is not None:
+            payload["exception_type"] = record.exc_info[0].__name__
+        return json.dumps(payload, separators=(",", ":"))
+
+
+def _configure_logging() -> logging.Logger:
+    root = logging.getLogger()
+    log_level = os.getenv("LOG_LEVEL", "INFO").strip().upper()
+    if log_level not in {"DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"}:
+        log_level = "INFO"
+    root.setLevel(log_level)
+    if not any(
+        type(getattr(h, "formatter", None)).__name__ == "JsonLogFormatter"
+        for h in root.handlers
+    ):
+        handler = logging.StreamHandler()
+        handler.setFormatter(JsonLogFormatter())
+        root.addHandler(handler)
+    return logging.getLogger("devops_ai_monitor.api")
+
+
+logger = _configure_logging()
+
+
+def _app_environment() -> str:
+    return (
+        os.getenv("APP_ENV")
+        or os.getenv("ENVIRONMENT")
+        or os.getenv("OTEL_DEPLOYMENT_ENVIRONMENT")
+        or "local"
+    ).strip().lower()
+
+
+def is_production_mode() -> bool:
+    return _app_environment() in PRODUCTION_ENVIRONMENTS
+
+
+def get_configured_api_key() -> str:
+    return os.getenv("API_KEY", "").strip()
+
+
+def validate_security_config() -> None:
+    if is_production_mode() and not get_configured_api_key():
+        raise RuntimeError(
+            "API_KEY must be configured when running in production mode"
+        )
+
+
+def _error_code_for_status(status_code: int) -> str:
+    return {
+        400: "bad_request",
+        401: "unauthorized",
+        403: "forbidden",
+        404: "not_found",
+        409: "conflict",
+        413: "payload_too_large",
+        422: "validation_error",
+        500: "internal_error",
+        502: "upstream_error",
+        503: "service_unavailable",
+    }.get(status_code, "error")
+
+
+def _json_error_response(
+    status_code: int,
+    detail,
+    request_id: Optional[str] = None,
+    code: Optional[str] = None,
+) -> JSONResponse:
+    rid = request_id or _request_id_var.get()
+    if rid == "-":
+        rid = uuid.uuid4().hex
+    message = detail if isinstance(detail, str) else "Request failed"
+    return JSONResponse(
+        status_code=status_code,
+        content={
+            "detail": detail,
+            "error": {
+                "code": code or _error_code_for_status(status_code),
+                "message": message,
+            },
+            "request_id": rid,
+        },
+        headers={"X-Request-ID": rid},
+    )
+
+
+def _safe_url_for_status(url: str) -> str:
+    try:
+        parsed = urlsplit(url)
+        if not parsed.scheme or not parsed.hostname:
+            return "invalid-url"
+        host = parsed.hostname
+        if ":" in host and not host.startswith("["):
+            host = f"[{host}]"
+        port = f":{parsed.port}" if parsed.port else ""
+        path = parsed.path or ""
+        return f"{parsed.scheme}://{host}{port}{path}"
+    except ValueError:
+        return "invalid-url"
+
+
+def validate_container_id(container_id: str) -> str:
+    if not isinstance(container_id, str) or not CONTAINER_ID_PATTERN.match(container_id):
+        raise HTTPException(status_code=400, detail="Invalid container_id format")
+    return container_id
+
+
+def redact_and_bound_logs(raw_logs: str, max_lines: int = LOG_TAIL_MAX, max_bytes: int = LOG_MAX_BYTES):
+    """Redact secret patterns and cap returned logs by line and byte limits."""
+    text = raw_logs if isinstance(raw_logs, str) else str(raw_logs or "")
+    redacted = redact_log_secrets(text)
+    lines = redacted.splitlines()
+    line_truncated = len(lines) > max_lines
+    limited_text = "\n".join(lines[-max_lines:])
+    encoded = limited_text.encode("utf-8", errors="replace")
+    byte_truncated = len(encoded) > max_bytes
+    bounded = encoded[-max_bytes:].decode("utf-8", errors="replace") if byte_truncated else limited_text
+    return bounded, line_truncated or byte_truncated
 
 incident_database = IncidentDatabase()
 incident_investigator = IncidentInvestigator(
@@ -54,6 +210,7 @@ docker_provider = DockerProvider()
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
+    validate_security_config()
     incident_investigator.start()
     docker_monitor.start()
     docker_event_collector.start()
@@ -75,6 +232,121 @@ app = FastAPI(
 )
 telemetry_runtime = configure_telemetry(app)
 
+
+@app.exception_handler(StarletteHTTPException)
+async def http_exception_handler(request: Request, exc: StarletteHTTPException):
+    request_id = getattr(request.state, "request_id", None)
+    return _json_error_response(exc.status_code, exc.detail, request_id=request_id)
+
+
+@app.exception_handler(RequestValidationError)
+async def validation_exception_handler(request: Request, exc: RequestValidationError):
+    request_id = getattr(request.state, "request_id", None)
+    sanitized_errors = [
+        {
+            "loc": err.get("loc"),
+            "msg": err.get("msg"),
+            "type": err.get("type"),
+        }
+        for err in exc.errors()
+    ]
+    return _json_error_response(
+        422,
+        sanitized_errors,
+        request_id=request_id,
+        code="validation_error",
+    )
+
+
+@app.exception_handler(Exception)
+async def unhandled_exception_handler(request: Request, exc: Exception):
+    request_id = getattr(request.state, "request_id", None)
+    logger.error(
+        "Unhandled request error: %s",
+        type(exc).__name__,
+        extra={
+            "request_id": request_id or _request_id_var.get(),
+            "method": request.method,
+            "path": request.url.path,
+            "status_code": 500,
+        },
+        exc_info=True,
+    )
+    return _json_error_response(
+        500,
+        "Internal server error",
+        request_id=request_id,
+        code="internal_error",
+    )
+
+
+@app.middleware("http")
+async def api_key_auth_middleware(request: Request, call_next):
+    if request.method == "OPTIONS" or request.url.path in PUBLIC_PATHS:
+        return await call_next(request)
+
+    api_key = get_configured_api_key()
+    request_id = getattr(request.state, "request_id", None)
+
+    if is_production_mode() and not api_key:
+        return _json_error_response(
+            503,
+            "Service authentication is not configured",
+            request_id=request_id,
+            code="auth_misconfigured",
+        )
+
+    if api_key:
+        provided_key = request.headers.get("x-api-key") or ""
+        if not hmac.compare_digest(
+            provided_key.encode("utf-8"),
+            api_key.encode("utf-8"),
+        ):
+            return _json_error_response(
+                401,
+                "A valid X-API-Key is required",
+                request_id=request_id,
+                code="unauthorized",
+            )
+
+    return await call_next(request)
+
+
+@app.middleware("http")
+async def request_context_middleware(request: Request, call_next):
+    incoming_id = (request.headers.get("x-request-id") or "").strip()
+    request_id = (
+        incoming_id if REQUEST_ID_PATTERN.match(incoming_id) else uuid.uuid4().hex
+    )
+    request.state.request_id = request_id
+    token = _request_id_var.set(request_id)
+    started = time.monotonic()
+    try:
+        response = await call_next(request)
+    finally:
+        _request_id_var.reset(token)
+
+    duration_ms = round((time.monotonic() - started) * 1000.0, 2)
+    response.headers["X-Request-ID"] = request_id
+    response.headers["X-Content-Type-Options"] = "nosniff"
+    response.headers["X-Frame-Options"] = "DENY"
+    response.headers["Referrer-Policy"] = "no-referrer"
+    response.headers["Cache-Control"] = "no-store"
+
+    if request.url.path not in PUBLIC_PATHS:
+        logger.info(
+            "Request completed",
+            extra={
+                "request_id": request_id,
+                "method": request.method,
+                "path": request.url.path,
+                "status_code": response.status_code,
+                "duration_ms": duration_ms,
+            },
+        )
+    return response
+
+
 cors_origins = [
     origin.strip()
     for origin in os.getenv(
@@ -87,24 +359,10 @@ app.add_middleware(
     CORSMiddleware,
     allow_origins=cors_origins,
     allow_credentials=False,
-    allow_methods=["GET", "POST", "PUT"],
-    allow_headers=["Accept", "Content-Type", "X-API-Key"],
+    allow_methods=["GET", "POST", "PUT", "OPTIONS"],
+    allow_headers=["Accept", "Content-Type", "X-API-Key", "X-Request-ID"],
+    expose_headers=["X-Request-ID"],
 )
-
-
-@app.middleware("http")
-async def optional_api_key_middleware(request, call_next):
-    api_key = os.getenv("API_KEY", "").strip()
-    if api_key:
-        protected = request.method in ("POST", "PUT") or request.url.path.startswith(
-            "/knowledge"
-        )
-        if protected and request.headers.get("x-api-key") != api_key:
-            return JSONResponse(
-                status_code=401,
-                content={"detail": "A valid X-API-Key is required"},
-            )
-    return await call_next(request)
 
 def docker_client():
     try:
@@ -112,9 +370,14 @@ def docker_client():
         client.ping()
         return client
     except Exception as exc:
-        raise HTTPException(status_code=503, detail=f"Docker Engine unavailable: {exc}")
+        logger.warning("Docker Engine unavailable (%s)", type(exc).__name__)
+        raise HTTPException(
+            status_code=503,
+            detail=f"Docker Engine unavailable ({type(exc).__name__})",
+        )
 
 def get_container_or_404(client, container_id: str):
+    validate_container_id(container_id)
     try:
         container = client.containers.get(container_id)
         container.reload()
@@ -162,7 +425,10 @@ def container_metrics(container):
         if isinstance(stats, list):
             stats = stats[0]
     except docker.errors.APIError as exc:
-        raise HTTPException(status_code=503, detail=f"Docker metrics unavailable: {exc}")
+        raise HTTPException(
+            status_code=503,
+            detail=f"Docker metrics unavailable ({type(exc).__name__})",
+        )
 
     cpu_stats = stats.get("cpu_stats", {})
     precpu_stats = stats.get("precpu_stats", {})
@@ -324,11 +590,13 @@ def health():
     docker_error: Optional[str] = None
     try:
         client = docker.from_env()
-        client.ping()
-        docker_ok = True
-        client.close()
+        try:
+            client.ping()
+            docker_ok = True
+        finally:
+            client.close()
     except Exception as exc:
-        docker_error = str(exc)
+        docker_error = type(exc).__name__
 
     ollama_ok = False
     ollama_error: Optional[str] = None
@@ -338,13 +606,49 @@ def health():
             response.raise_for_status()
             ollama_ok = True
     except Exception as exc:
-        ollama_error = str(exc)
+        ollama_error = type(exc).__name__
 
     return {
         "api": "ok",
+        "status": "ok",
+        "environment": _app_environment(),
         "docker": {"connected": docker_ok, "error": docker_error},
-        "ollama": {"connected": ollama_ok, "url": OLLAMA_URL, "model": OLLAMA_MODEL, "error": ollama_error},
+        "ollama": {
+            "connected": ollama_ok,
+            "url": _safe_url_for_status(OLLAMA_URL),
+            "model": OLLAMA_MODEL,
+            "error": ollama_error,
+        },
     }
+
+
+@app.get("/ready")
+def ready():
+    """Readiness probe: verifies security configuration and SQLite accessibility."""
+    auth_ok = True
+    auth_error: Optional[str] = None
+    try:
+        validate_security_config()
+    except RuntimeError:
+        auth_ok = False
+        auth_error = "api_key_required_in_production"
+
+    db_ok = False
+    db_error: Optional[str] = None
+    try:
+        db_ok = bool(incident_database.health_check())
+    except Exception as exc:
+        db_error = type(exc).__name__
+
+    is_ready = auth_ok and db_ok
+    payload = {
+        "status": "ready" if is_ready else "not_ready",
+        "auth_configured": auth_ok,
+        "auth_error": auth_error,
+        "database": {"connected": db_ok, "error": db_error},
+        "environment": _app_environment(),
+    }
+    return JSONResponse(status_code=200 if is_ready else 503, content=payload)
 
 @app.get("/containers")
 def list_containers(all: bool = Query(default=True, description="Include stopped containers")):
@@ -391,6 +695,7 @@ def container_metric_history(
     minutes: int = Query(default=60, ge=5, le=10080),
     limit: int = Query(default=720, ge=1, le=10000),
 ):
+    validate_container_id(container_id)
     end = datetime.now(timezone.utc)
     start = end - timedelta(minutes=minutes)
     start_at = start.strftime("%Y-%m-%dT%H:%M:%SZ")
@@ -973,13 +1278,27 @@ def review_feedback(
 @app.get("/containers/{container_id}/logs")
 def container_logs(
     container_id: str,
-    tail: int = Query(default=150, ge=1, le=1000),
+    tail: int = Query(default=LOG_TAIL_DEFAULT, ge=1, le=LOG_TAIL_MAX),
 ):
+    validate_container_id(container_id)
     client = docker_client()
     try:
         container = get_container_or_404(client, container_id)
-        logs = container.logs(tail=tail, timestamps=True).decode("utf-8", errors="replace")
-        return {"container": container.name, "tail": tail, "logs": logs}
+        raw = container.logs(tail=tail, timestamps=True, stdout=True, stderr=True)
+        if isinstance(raw, bytes):
+            raw = raw.decode("utf-8", errors="replace")
+        elif not isinstance(raw, str):
+            raw = str(raw or "")
+        bounded_logs, truncated = redact_and_bound_logs(
+            raw, max_lines=tail, max_bytes=LOG_MAX_BYTES
+        )
+        return {
+            "container": container.name,
+            "tail": tail,
+            "logs": bounded_logs,
+            "redacted": True,
+            "truncated": truncated,
+        }
     finally:
         client.close()
 

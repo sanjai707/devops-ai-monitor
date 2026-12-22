@@ -90,6 +90,7 @@ export default function App() {
   const [knowledgeBusyId, setKnowledgeBusyId] = useState<number | null>(null)
   const [followupBusyId, setFollowupBusyId] = useState<FollowupActionId | null>(null)
   const [actionError, setActionError] = useState<string | null>(null)
+  const [activeNav, setActiveNav] = useState<string>('#overview')
   const selectedIncident = incidents.find((incident) => incident.id === selectedIncidentId) || null
 
   useEffect(() => {
@@ -329,6 +330,7 @@ export default function App() {
   }
 
   const navigateTo = (href: string) => {
+    setActiveNav(href)
     document.querySelector(href)?.scrollIntoView({ behavior: 'smooth', block: 'start' })
   }
 
@@ -342,10 +344,16 @@ export default function App() {
           <div><strong>Ops<span>Monitor</span></strong><small>LOCAL NOC · V2</small></div>
         </div>
         <div className="workspace-label">WORKSPACE</div>
-        <nav className="side-nav">
-          {navigation.map(({ label, href, icon: Icon }, index) => (
-            <button key={href} className={index === 0 ? 'nav-item nav-item-active' : 'nav-item'} onClick={() => navigateTo(href)}>
-              <Icon size={17} /><span>{label}</span>{label === 'Incident center' && activeIncidents.length > 0 && <b className="nav-count">{activeIncidents.length}</b>}
+        <nav className="side-nav" aria-label="Primary navigation">
+          {navigation.map(({ label, href, icon: Icon }) => (
+            <button
+              key={href}
+              type="button"
+              className={activeNav === href ? 'nav-item nav-item-active' : 'nav-item'}
+              aria-current={activeNav === href ? 'page' : undefined}
+              onClick={() => navigateTo(href)}
+            >
+              <Icon size={17} aria-hidden="true" /><span>{label}</span>{label === 'Incident center' && activeIncidents.length > 0 && <b className="nav-count">{activeIncidents.length}</b>}
             </button>
           ))}
         </nav>
@@ -371,7 +379,7 @@ export default function App() {
             <span className="local-badge"><span /> LOCAL ENVIRONMENT</span>
             <span className="topbar-divider" />
             <span className="topbar-clock">{lastRefresh ? `Updated ${formatDate(lastRefresh)}` : 'Connecting…'}</span>
-            <button className="icon-button refresh-button" title="Refresh dashboard data" onClick={() => { healthState.refresh(); containersState.refresh(); monitorState.refresh(); incidentsState.refresh(); investigationsState.refresh(); queueState.refresh(); knowledgeState.refresh() }}><RefreshCw size={15} /></button>
+            <button type="button" className="icon-button refresh-button" aria-label="Refresh dashboard data" title="Refresh dashboard data" onClick={() => { healthState.refresh(); containersState.refresh(); monitorState.refresh(); incidentsState.refresh(); investigationsState.refresh(); queueState.refresh(); knowledgeState.refresh() }}><RefreshCw size={15} aria-hidden="true" /></button>
           </div>
         </header>
 
@@ -382,14 +390,14 @@ export default function App() {
               <h1>Operations overview</h1>
               <p>Docker infrastructure health, incidents, and local AI investigation in one place.</p>
             </div>
-            <div className="monitor-status">
+            <div className="monitor-status" role="status" aria-live="polite">
               <span className={`monitor-indicator ${monitorState.data?.running ? 'monitor-active' : ''}`}><Activity size={15} /></span>
               <span><strong>{monitorState.data?.running ? 'Monitor active' : 'Monitor unavailable'}</strong><small>{monitorState.data ? `Polling every ${monitorState.data.poll_interval_seconds}s` : 'Waiting for monitor status'}</small></span>
             </div>
           </section>
 
-          {serviceError && <div className="global-error"><AlertCircle size={16} /><span>Backend data is unavailable: {serviceError}. Last successful data remains visible where available.</span><button onClick={() => { containersState.refresh(); healthState.refresh(); incidentsState.refresh() }}>Retry</button></div>}
-          {actionError && <div className="global-error"><AlertTriangle size={16} /><span>{actionError}</span><button onClick={() => setActionError(null)}>Dismiss</button></div>}
+          {serviceError && <div className="global-error" role="alert"><AlertCircle size={16} aria-hidden="true" /><span>Backend data is unavailable: {serviceError}. Last successful data remains visible where available.</span><button type="button" onClick={() => { containersState.refresh(); healthState.refresh(); incidentsState.refresh() }}>Retry</button></div>}
+          {actionError && <div className="global-error" role="alert"><AlertTriangle size={16} aria-hidden="true" /><span>{actionError}</span><button type="button" onClick={() => setActionError(null)}>Dismiss</button></div>}
 
           <section className="summary-grid" aria-label="Infrastructure summary">
             <MetricCard label="Total containers" value={containersState.loading && !containersState.data ? '—' : containers.length} detail="Docker inventory" icon={ContainerIcon} tone="blue" />

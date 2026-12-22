@@ -32,11 +32,11 @@ export function KnowledgeCenter({ records, loading, busyId, onApprove, onReject,
           <h2><BookOpenCheck size={18} /> Knowledge Center</h2>
         </div>
         <label className="search-field">
-          <Search size={14} />
-          <input value={query} onChange={(event) => setQuery(event.target.value)} placeholder="Search approved knowledge" />
+          <Search size={14} aria-hidden="true" />
+          <input aria-label="Search knowledge records" value={query} onChange={(event) => setQuery(event.target.value)} placeholder="Search approved knowledge" />
         </label>
       </div>
-      <div className="knowledge-list">
+      <div className="knowledge-list" aria-busy={loading}>
         {filtered.map((record) => (
           <article className="knowledge-item" key={record.id}>
             <div>
@@ -53,7 +53,7 @@ export function KnowledgeCenter({ records, loading, busyId, onApprove, onReject,
             </div>
           </article>
         ))}
-        {filtered.length === 0 && <div className="empty-state"><BookOpenCheck size={18} /><span>{loading ? 'Loading knowledge…' : 'No knowledge records match.'}</span></div>}
+        {filtered.length === 0 && <div className="empty-state"><BookOpenCheck size={18} aria-hidden="true" /><span>{loading ? 'Loading knowledge records…' : records.length ? 'No knowledge records match your search.' : 'No knowledge records recorded yet.'}</span></div>}
       </div>
     </section>
   )
