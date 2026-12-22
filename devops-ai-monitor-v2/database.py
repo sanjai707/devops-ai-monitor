@@ -330,6 +330,25 @@ class IncidentDatabase:
                 )
                 """
             )
+            connection.execute(
+                """
+                CREATE TABLE IF NOT EXISTS security_audit_events (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    occurred_at TEXT NOT NULL,
+                    event_type TEXT NOT NULL,
+                    outcome TEXT NOT NULL,
+                    request_id TEXT NOT NULL,
+                    method TEXT NOT NULL,
+                    route TEXT NOT NULL,
+                    status_code INTEGER NOT NULL,
+                    client_ip TEXT NOT NULL,
+                    key_fingerprint TEXT
+                )
+                """
+            )
+            connection.execute(
+                "CREATE INDEX IF NOT EXISTS idx_security_audit_occurred_at ON security_audit_events(occurred_at DESC, id DESC)"
+            )
             followup_columns = {
                 row[1] for row in connection.execute(
                     "PRAGMA table_info(investigation_followups)"
@@ -341,8 +360,8 @@ class IncidentDatabase:
                     "ADD COLUMN request_json TEXT NOT NULL DEFAULT '{}'"
                 )
             schema_version = connection.execute("PRAGMA user_version").fetchone()[0]
-            if schema_version < 8:
-                connection.execute("PRAGMA user_version = 8")
+            if schema_version < 9:
+                connection.execute("PRAGMA user_version = 9")
 
     def _row(self, row):
         if row is None:
@@ -1458,3 +1477,86 @@ class IncidentDatabase:
         with self.lock, self.connect() as connection:
             row = connection.execute("SELECT 1").fetchone()
             return bool(row and row[0] == 1)
+
+    def record_security_audit(self, event: dict):
+        """Persist a bounded security audit event (never store secrets or bodies)."""
+        now_dt = datetime.now(timezone.utc)
+        occurred_at = event.get("occurred_at") or now_dt.strftime("%Y-%m-%dT%H:%M:%SZ")
+        retention_days = max(
+            1, int(os.getenv("SECURITY_AUDIT_RETENTION_DAYS", "30"))
+        )
+        max_rows = max(100, int(os.getenv("SECURITY_AUDIT_MAX_ROWS", "50000")))
+        cutoff = datetime.fromtimestamp(
+            now_dt.timestamp() - retention_days * 86400, timezone.utc
+        ).strftime("%Y-%m-%dT%H:%M:%SZ")
+        with self.lock, self.connect() as connection:
+            cursor = connection.execute(
+                """
+                INSERT INTO security_audit_events (
+                    occurred_at, event_type, outcome, request_id,
+                    method, route, status_code, client_ip, key_fingerprint
+                )
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    occurred_at,
+                    str(event.get("event_type", "unknown"))[:40],
+                    str(event.get("outcome", "unknown"))[:40],
+                    str(event.get("request_id", "-"))[:64],
+                    str(event.get("method", ""))[:16],
+                    str(event.get("route", "unmatched"))[:160],
+                    int(event.get("status_code", 0)),
+                    str(event.get("client_ip", "unknown"))[:64],
+                    str(event.get("key_fingerprint"))[:16]
+                    if event.get("key_fingerprint") is not None
+                    else None,
+                ),
+            )
+            event_id = cursor.lastrowid
+            if event_id % 100 == 0:
+                connection.execute(
+                    "DELETE FROM security_audit_events WHERE occurred_at < ?",
+                    (cutoff,),
+                )
+                connection.execute(
+                    """
+                    DELETE FROM security_audit_events
+                    WHERE id <= (
+                        SELECT id FROM security_audit_events
+                        ORDER BY id DESC
+                        LIMIT 1 OFFSET ?
+                    )
+                    """,
+                    (max_rows,),
+                )
+            return event_id
+
+    def list_security_audit(self, limit: int = 50, offset: int = 0, event_type: str = None):
+        """Return recent security audit events newest-first with pagination cap."""
+        bounded_limit = max(1, min(500, int(limit)))
+        bounded_offset = max(0, min(10_000, int(offset)))
+        with self.lock, self.connect() as connection:
+            if event_type:
+                rows = connection.execute(
+                    """
+                    SELECT id, occurred_at, event_type, outcome, request_id,
+                           method, route, status_code, client_ip, key_fingerprint
+                    FROM security_audit_events
+                    WHERE event_type = ?
+                    ORDER BY id DESC
+                    LIMIT ? OFFSET ?
+                    """,
+                    (event_type, bounded_limit, bounded_offset),
+                ).fetchall()
+            else:
+                rows = connection.execute(
+                    """
+                    SELECT id, occurred_at, event_type, outcome, request_id,
+                           method, route, status_code, client_ip, key_fingerprint
+                    FROM security_audit_events
+                    ORDER BY id DESC
+                    LIMIT ? OFFSET ?
+                    """,
+                    (bounded_limit, bounded_offset),
+                ).fetchall()
+            return [dict(row) for row in rows]

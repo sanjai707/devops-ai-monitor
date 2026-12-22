@@ -19,7 +19,7 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field
 from starlette.exceptions import HTTPException as StarletteHTTPException
-from starlette.responses import JSONResponse
+from starlette.responses import JSONResponse, PlainTextResponse
 
 from ai_investigator import (
     INVESTIGATION_PROMPT_VERSION,
@@ -27,6 +27,14 @@ from ai_investigator import (
     redact_log_secrets,
     redact_structured_data,
     sanitize_untrusted_logs,
+)
+from api_protection import (
+    MetricsRegistry,
+    SlidingWindowRateLimiter,
+    fingerprint_api_key,
+    is_expensive_route,
+    resolve_client_ip,
+    route_template_for_request,
 )
 from database import IncidentDatabase
 from docker_event_collector import DockerEventCollector
@@ -132,6 +140,7 @@ def _error_code_for_status(status_code: int) -> str:
         409: "conflict",
         413: "payload_too_large",
         422: "validation_error",
+        429: "rate_limited",
         500: "internal_error",
         502: "upstream_error",
         503: "service_unavailable",
@@ -196,6 +205,53 @@ def redact_and_bound_logs(raw_logs: str, max_lines: int = LOG_TAIL_MAX, max_byte
     return bounded, line_truncated or byte_truncated
 
 incident_database = IncidentDatabase()
+rate_limiter = SlidingWindowRateLimiter()
+metrics_registry = MetricsRegistry()
+AUDIT_EVENT_TYPES = frozenset(
+    {"auth_success", "auth_failure", "rate_limited", "mutation"}
+)
+SENSITIVE_AUTH_AUDIT_ROUTES = frozenset(
+    {"/containers/{container_id}/logs", "/metrics", "/audit/security"}
+)
+
+
+def _record_security_audit(
+    event_type: str,
+    outcome: str,
+    request_id: str,
+    method: str,
+    route: str,
+    status_code: int,
+    client_ip: str,
+    key_fingerprint: Optional[str] = None,
+) -> None:
+    metrics_registry.inc_audit_event(event_type, outcome)
+    try:
+        incident_database.record_security_audit({
+            "event_type": event_type,
+            "outcome": outcome,
+            "request_id": request_id,
+            "method": method,
+            "route": route,
+            "status_code": status_code,
+            "client_ip": client_ip,
+            "key_fingerprint": key_fingerprint,
+        })
+    except Exception as exc:
+        logger.warning(
+            "Security audit persistence failed (%s)", type(exc).__name__
+        )
+    logger.info(
+        "Security audit event=%s outcome=%s",
+        event_type,
+        outcome,
+        extra={
+            "request_id": request_id,
+            "method": method,
+            "path": route,
+            "status_code": status_code,
+        },
+    )
 incident_investigator = IncidentInvestigator(
     incident_database, OLLAMA_URL, OLLAMA_MODEL
 )
@@ -287,9 +343,24 @@ async def api_key_auth_middleware(request: Request, call_next):
         return await call_next(request)
 
     api_key = get_configured_api_key()
-    request_id = getattr(request.state, "request_id", None)
+    request_id = getattr(request.state, "request_id", None) or _request_id_var.get()
+    client_ip = resolve_client_ip(request)
+    provided_key = request.headers.get("x-api-key") or ""
+    key_fp = fingerprint_api_key(provided_key)
+    route_label = request.url.path
 
     if is_production_mode() and not api_key:
+        metrics_registry.inc_auth_failure("auth_misconfigured")
+        _record_security_audit(
+            "auth_failure",
+            "denied",
+            request_id,
+            request.method,
+            route_label,
+            503,
+            client_ip,
+            key_fp,
+        )
         return _json_error_response(
             503,
             "Service authentication is not configured",
@@ -298,11 +369,43 @@ async def api_key_auth_middleware(request: Request, call_next):
         )
 
     if api_key:
-        provided_key = request.headers.get("x-api-key") or ""
         if not hmac.compare_digest(
             provided_key.encode("utf-8"),
             api_key.encode("utf-8"),
         ):
+            metrics_registry.inc_auth_failure("invalid_key")
+            allowed, retry_after = rate_limiter.record_auth_failure(client_ip)
+            if not allowed:
+                metrics_registry.inc_rate_limit_hit("auth_failure")
+                _record_security_audit(
+                    "rate_limited",
+                    "denied",
+                    request_id,
+                    request.method,
+                    route_label,
+                    429,
+                    client_ip,
+                    key_fp,
+                )
+                resp = _json_error_response(
+                    429,
+                    "Too many failed authentication attempts",
+                    request_id=request_id,
+                    code="rate_limited",
+                )
+                resp.headers["Retry-After"] = str(retry_after)
+                return resp
+
+            _record_security_audit(
+                "auth_failure",
+                "denied",
+                request_id,
+                request.method,
+                route_label,
+                401,
+                client_ip,
+                key_fp,
+            )
             return _json_error_response(
                 401,
                 "A valid X-API-Key is required",
@@ -310,7 +413,64 @@ async def api_key_auth_middleware(request: Request, call_next):
                 code="unauthorized",
             )
 
-    return await call_next(request)
+    tier = "expensive" if is_expensive_route(request.method, request.url.path) else "default"
+    allowed, retry_after = rate_limiter.allow_request(tier, client_ip, key_fp)
+    if not allowed:
+        metrics_registry.inc_rate_limit_hit(tier)
+        _record_security_audit(
+            "rate_limited",
+            "denied",
+            request_id,
+            request.method,
+            route_label,
+            429,
+            client_ip,
+            key_fp,
+        )
+        resp = _json_error_response(
+            429,
+            "Rate limit exceeded; retry later",
+            request_id=request_id,
+            code="rate_limited",
+        )
+        resp.headers["Retry-After"] = str(retry_after)
+        return resp
+
+    response = await call_next(request)
+    matched_route = route_template_for_request(request)
+    if api_key and (
+        request.method in ("POST", "PUT", "DELETE")
+        or matched_route in SENSITIVE_AUTH_AUDIT_ROUTES
+    ):
+        _record_security_audit(
+            "auth_success",
+            "allowed",
+            request_id,
+            request.method,
+            matched_route,
+            response.status_code,
+            client_ip,
+            key_fp,
+        )
+    if request.method in ("POST", "PUT", "DELETE"):
+        outcome = (
+            "succeeded"
+            if response.status_code < 400
+            else "denied"
+            if response.status_code in (401, 403, 429)
+            else "failed"
+        )
+        _record_security_audit(
+            "mutation",
+            outcome,
+            request_id,
+            request.method,
+            matched_route,
+            response.status_code,
+            client_ip,
+            key_fp,
+        )
+    return response
 
 
 @app.middleware("http")
@@ -327,7 +487,12 @@ async def request_context_middleware(request: Request, call_next):
     finally:
         _request_id_var.reset(token)
 
-    duration_ms = round((time.monotonic() - started) * 1000.0, 2)
+    duration_seconds = time.monotonic() - started
+    duration_ms = round(duration_seconds * 1000.0, 2)
+    matched_route = route_template_for_request(request)
+    metrics_registry.observe_http_request(
+        request.method, matched_route, response.status_code, duration_seconds
+    )
     response.headers["X-Request-ID"] = request_id
     response.headers["X-Content-Type-Options"] = "nosniff"
     response.headers["X-Frame-Options"] = "DENY"
@@ -362,7 +527,7 @@ app.add_middleware(
     allow_credentials=False,
     allow_methods=["GET", "POST", "PUT", "OPTIONS"],
     allow_headers=["Accept", "Content-Type", "X-API-Key", "X-Request-ID"],
-    expose_headers=["X-Request-ID"],
+    expose_headers=["X-Request-ID", "Retry-After"],
 )
 
 def docker_client():
@@ -583,6 +748,40 @@ def record_operator_action(incident_id: int, request: OperatorActionRequest):
 def telemetry_status_endpoint():
     """Report whether optional OpenTelemetry instrumentation is enabled."""
     return get_telemetry_status(telemetry_runtime)
+
+
+@app.get("/metrics")
+def prometheus_metrics():
+    """Return Prometheus-formatted metrics (protected by API key when configured)."""
+    try:
+        investigation_counts = incident_database.investigation_status_counts()
+    except Exception:
+        investigation_counts = None
+    body = metrics_registry.render_prometheus(investigation_counts=investigation_counts)
+    return PlainTextResponse(
+        content=body,
+        media_type="text/plain; version=0.0.4; charset=utf-8",
+    )
+
+
+@app.get("/audit/security")
+def list_security_audit_events(
+    limit: int = Query(default=50, ge=1, le=500),
+    offset: int = Query(default=0, ge=0, le=10000),
+    event_type: Optional[str] = Query(default=None),
+):
+    """Return recent security audit events newest-first (no secrets or bodies)."""
+    if event_type is not None and event_type not in AUDIT_EVENT_TYPES:
+        raise HTTPException(status_code=400, detail="Invalid event_type filter")
+    events = incident_database.list_security_audit(
+        limit=limit, offset=offset, event_type=event_type
+    )
+    return {
+        "limit": limit,
+        "offset": offset,
+        "count": len(events),
+        "events": events,
+    }
 
 
 @app.get("/health")

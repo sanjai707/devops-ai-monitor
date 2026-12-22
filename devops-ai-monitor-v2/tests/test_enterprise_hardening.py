@@ -110,7 +110,11 @@ class EnterpriseHardeningTests(unittest.TestCase):
 
                 with patch.dict(
                     os.environ,
-                    {"APP_ENV": "local", "API_KEY": "test-only-key-value"},
+                    {
+                        "APP_ENV": "local",
+                        "API_KEY": "test-only-key-value",
+                        "RATE_LIMIT_AUTH_FAIL_PER_MINUTE": "100",
+                    },
                     clear=False,
                 ):
                     # Public health/readiness endpoints remain reachable.

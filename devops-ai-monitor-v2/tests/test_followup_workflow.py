@@ -361,7 +361,7 @@ class FollowupWorkflowTests(unittest.TestCase):
             version = connection.execute("PRAGMA user_version").fetchone()[0]
             connection.close()
             self.assertIn("request_json", columns)
-            self.assertEqual(version, 8)
+            self.assertEqual(version, 9)
             self.assertEqual(migrated.investigation_followups_for_incident(1), [])
 
     def test_direct_analyze_redacts_logs_and_diagnostics_before_ollama(self):

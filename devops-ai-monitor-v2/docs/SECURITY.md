@@ -14,6 +14,8 @@
 - Both Compose files isolate `/var/run/docker.sock:ro` inside `tecnativa/docker-socket-proxy:0.3.0` on an internal-only `docker-proxy` network (`CONTAINERS=1`, `EVENTS=1`, `INFO=1`, `PING=1`, `VERSION=1`, `POST=0`).
 - Backend and dashboard containers run as non-root `appuser` (pinned UID/GID `10001:10001`) with `HEALTHCHECK`, `no-new-privileges:true`, and `cap_drop: [ALL]`.
 - Untrusted logs, knowledge, and operator annotations are scanned pre-model to replace instruction-like clauses with `[INJECTION_FILTERED]` while preserving legitimate error text, delimited with explicit data-only boundaries, and checked post-model so echoed injected claims cannot enter confirmed findings or summaries.
+- In-memory sliding-window rate limiting throttles standard routes, expensive routes, and repeated auth failures (`429` + `Retry-After`, `/health` and `/ready` exempt).
+- Security audit events persist in SQLite (`security_audit_events`, bounded retention via `SECURITY_AUDIT_RETENTION_DAYS`/`SECURITY_AUDIT_MAX_ROWS`) without secrets or bodies, exposed through protected `GET /audit/security`. Protected `GET /metrics` exports low-cardinality Prometheus metrics.
 - Structured JSON logs redact known secret patterns; responses include `X-Request-ID` and standard security headers (`X-Content-Type-Options`, `X-Frame-Options`, `Referrer-Policy`, `Cache-Control: no-store`).
 - CORS origins are restricted by `CORS_ALLOWED_ORIGINS`.
 - Remediation execution is disabled by `REMEDIATION_DISABLED=true` by default.

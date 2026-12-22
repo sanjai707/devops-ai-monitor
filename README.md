@@ -143,6 +143,13 @@ Configure these in `devops-ai-monitor-v2/.env` (never commit `.env`). See [`.env
 | `INVESTIGATION_WINDOW_BEFORE_SECONDS` / `AFTER_SECONDS` | `600` / `300` | Bounded evidence window around incident creation (max 15 min total). |
 | `DOCKER_EVENT_RETENTION_DAYS` | `14` | Retention window for stored Docker lifecycle events. |
 | `METRIC_RETENTION_DAYS` | `7` | Retention window for stored container metrics. |
+| `SECURITY_AUDIT_RETENTION_DAYS` / `MAX_ROWS` | `30` / `50000` | Bounded retention and row cap for `security_audit_events` SQLite table. |
+| `RATE_LIMIT_ENABLED` | `true` | Enables in-memory sliding-window API rate limiting (`/health` and `/ready` exempt). |
+| `RATE_LIMIT_WINDOW_SECONDS` | `60` | Sliding-window duration in seconds. |
+| `RATE_LIMIT_DEFAULT_PER_MINUTE` | `120` | Request limit per client IP + API-key fingerprint for standard routes. |
+| `RATE_LIMIT_EXPENSIVE_PER_MINUTE` | `15` | Stricter limit for `/analyze`, `/evaluation/run`, and investigation triggers. |
+| `RATE_LIMIT_AUTH_FAIL_PER_MINUTE` | `20` | Stricter limit on failed auth attempts per client IP (`429` + `Retry-After`). |
+| `RATE_LIMIT_TRUST_PROXY_HEADERS` | `false` | Trust `X-Forwarded-For` only when deployed behind a trusted reverse proxy. |
 | `REMEDIATION_DISABLED` | `true` | Keeps `/remediation/read-only-check` disabled unless explicitly turned on. |
 | `CORS_ALLOWED_ORIGINS` | `http://127.0.0.1:3000,http://localhost:3000` | Comma-separated allowed browser origins. |
 | `KUBERNETES_ENABLED` / `AWS_ENABLED` | `false` | Status flags for unimplemented provider adapters. |
@@ -192,6 +199,7 @@ npm run build
 - **Log Redaction & Bounds:** `GET /containers/{container_id}/logs` validates `container_id`, caps `tail` at `300` lines and payload at `20,000` bytes, and applies pattern-based secret redaction (`Bearer`, `Basic`, `Authorization`, `password`, `api_key`, `X-API-Key`, URL credentials, JWTs, AWS keys, PEM private keys, and common token prefixes).
 - **Docker Exposure:** `docker-socket-proxy` blocks `POST`/mutating/unrelated Docker Engine endpoints on an internal network. Backend and dashboard run as non-root `appuser` with `no-new-privileges:true` and `cap_drop: [ALL]`.
 - **Observability & Error Hygiene:** Single-line JSON logs redact secrets, responses include `X-Request-ID` and standard security headers (`X-Content-Type-Options`, `X-Frame-Options`, `Referrer-Policy`, `Cache-Control: no-store`), and errors return a consistent JSON schema without leaking stack traces or internal connection strings.
+- **Rate Limiting, Audit Trail & Metrics:** In-memory sliding-window rate limiting enforces separate limits for standard routes, expensive endpoints, and failed auth attempts (`429` + `Retry-After`; `/health` and `/ready` exempt; keyed by client IP + SHA-256 key fingerprint, never raw key). Security audit events persist in SQLite (`security_audit_events`, pruned by `SECURITY_AUDIT_RETENTION_DAYS`/`MAX_ROWS`) and are readable via protected `GET /audit/security`. Protected `GET /metrics` exports Prometheus counters/histograms/gauges using low-cardinality route templates.
 
 See [SECURITY.md](SECURITY.md) for the full threat model and residual risks.
 
