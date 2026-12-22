@@ -1,4 +1,5 @@
 from providers.docker_provider import DockerProvider
+from providers.kubernetes_provider import KubernetesProvider
 from providers.base import (
     InfrastructureProvider,
     ProviderCapability,
@@ -11,6 +12,7 @@ from providers.base import (
 
 __all__ = [
     "DockerProvider",
+    "KubernetesProvider",
     "InfrastructureProvider",
     "ProviderCapability",
     "ProviderOperationError",

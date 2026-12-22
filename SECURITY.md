@@ -24,6 +24,7 @@ Security hardening applies to the current `integrate/production-platform` branch
 - **Security audit trail:** `security_audit_events` SQLite table records `auth_success`, `auth_failure`, `rate_limited`, and `mutation` metadata (timestamp, `request_id`, method, route template, status, client IP, key fingerprint — never secrets or bodies), pruned by `SECURITY_AUDIT_RETENTION_DAYS` (default `30`) and `SECURITY_AUDIT_MAX_ROWS` (default `50000`), readable via protected `GET /audit/security`.
 - **Protected metrics:** `GET /metrics` exposes Prometheus-format counters, latency histogram, and investigation status gauge using low-cardinality route templates (never raw IDs or secrets).
 - **Advisory-only remediation:** `REMEDIATION_DISABLED=true` by default; no state-changing Docker remediation endpoints exist.
+- **Read-only Kubernetes provider (default off):** When `KUBERNETES_ENABLED=true`, `providers/kubernetes_provider.py` issues HTTP `GET` requests only (pods, deployments, nodes, redacted events), validates namespaces/names, verifies TLS by default, never parses kubeconfig files, and never logs or returns bearer tokens. Assign a strictly read-only RBAC ClusterRole/Role (`get`, `list` only).
 - **Loopback defaults:** All Compose ports bind to `127.0.0.1`.
 
 ## Residual Risks & Honest Limitations

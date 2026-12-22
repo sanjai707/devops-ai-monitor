@@ -41,7 +41,7 @@ from docker_event_collector import DockerEventCollector
 from incident_manager import IncidentManager
 from monitor import DockerMonitor
 from evaluation import run_evaluation
-from providers import DockerProvider
+from providers import DockerProvider, KubernetesProvider, ProviderOperationError
 from providers.base import unconfigured_provider_status
 from telemetry import configure_telemetry, get_telemetry_status
 from followup_collector import (
@@ -263,6 +263,7 @@ docker_monitor = DockerMonitor(
 )
 docker_event_collector = DockerEventCollector(incident_database)
 docker_provider = DockerProvider()
+kubernetes_provider = KubernetesProvider()
 
 
 @asynccontextmanager
@@ -929,18 +930,80 @@ def evidence_status():
 
 @app.get("/providers/status")
 def providers_status():
-    kubernetes_enabled = os.getenv(
-        "KUBERNETES_ENABLED", "false"
-    ).strip().lower() in ("1", "true", "yes", "on")
     aws_enabled = os.getenv(
         "AWS_ENABLED", "false"
     ).strip().lower() in ("1", "true", "yes", "on")
     return {
         "providers": [
             docker_provider.status(),
-            unconfigured_provider_status("kubernetes", kubernetes_enabled),
+            kubernetes_provider.status(),
             unconfigured_provider_status("aws", aws_enabled),
         ]
+    }
+
+
+def _call_kubernetes(operation):
+    try:
+        return operation()
+    except ProviderOperationError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
+
+
+@app.get("/providers/kubernetes/pods")
+def kubernetes_pods(
+    namespace: Optional[str] = Query(default=None, max_length=63),
+    limit: int = Query(default=100, ge=1, le=200),
+):
+    """List Kubernetes pod statuses (read-only; disabled by default)."""
+    return {
+        "provider": "kubernetes",
+        "read_only": True,
+        "pods": _call_kubernetes(
+            lambda: kubernetes_provider.list_pods(namespace=namespace, limit=limit)
+        ),
+    }
+
+
+@app.get("/providers/kubernetes/deployments")
+def kubernetes_deployments(
+    namespace: Optional[str] = Query(default=None, max_length=63),
+    limit: int = Query(default=100, ge=1, le=200),
+):
+    """List Kubernetes deployment replica statuses (read-only; disabled by default)."""
+    return {
+        "provider": "kubernetes",
+        "read_only": True,
+        "deployments": _call_kubernetes(
+            lambda: kubernetes_provider.list_deployments(namespace=namespace, limit=limit)
+        ),
+    }
+
+
+@app.get("/providers/kubernetes/nodes")
+def kubernetes_nodes(limit: int = Query(default=100, ge=1, le=200)):
+    """List Kubernetes node readiness statuses (read-only; disabled by default)."""
+    return {
+        "provider": "kubernetes",
+        "read_only": True,
+        "nodes": _call_kubernetes(lambda: kubernetes_provider.list_nodes(limit=limit)),
+    }
+
+
+@app.get("/providers/kubernetes/events")
+def kubernetes_events(
+    namespace: Optional[str] = Query(default=None, max_length=63),
+    resource_id: Optional[str] = Query(default=None, max_length=320),
+    limit: int = Query(default=100, ge=1, le=200),
+):
+    """List redacted Kubernetes events (read-only; disabled by default)."""
+    return {
+        "provider": "kubernetes",
+        "read_only": True,
+        "events": _call_kubernetes(
+            lambda: kubernetes_provider.get_events(
+                resource_id=resource_id, namespace=namespace, limit=limit
+            )
+        ),
     }
 
 
