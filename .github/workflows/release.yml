@@ -19,7 +19,7 @@ jobs:
       contents: read
     steps:
       - name: Check out tagged commit
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
       - name: Validate SemVer release tag
         run: |
@@ -29,7 +29,7 @@ jobs:
           fi
 
       - name: Set up Node.js
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: "22"
           cache: npm
@@ -56,7 +56,7 @@ jobs:
           print('release-imports-ok')"
 
       - name: Generate backend SPDX SBOM
-        uses: anchore/sbom-action@v0
+        uses: anchore/sbom-action@dfcb83b97731532d72be422cbc51ee64adb6fd56 # v0.24.4
         with:
           image: devops-ai-monitor:${GITHUB_REF_NAME}
           format: spdx-json
@@ -64,7 +64,7 @@ jobs:
           upload-artifact: false
 
       - name: Generate frontend SPDX SBOM
-        uses: anchore/sbom-action@v0
+        uses: anchore/sbom-action@dfcb83b97731532d72be422cbc51ee64adb6fd56 # v0.24.4
         with:
           path: devops-ai-monitor-v2/frontend
           format: spdx-json
@@ -72,7 +72,7 @@ jobs:
           upload-artifact: false
 
       - name: Upload release SBOMs
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: release-sboms-${{ github.ref_name }}
           path: |
@@ -87,13 +87,13 @@ jobs:
       contents: write
     steps:
       - name: Download release SBOMs
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           name: release-sboms-${{ github.ref_name }}
           path: release-assets
 
       - name: Create draft GitHub release
-        uses: softprops/action-gh-release@v2
+        uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2.6.2
         with:
           draft: true
           generate_release_notes: true

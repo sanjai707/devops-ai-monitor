@@ -27,10 +27,10 @@ jobs:
         working-directory: devops-ai-monitor-v2
     steps:
       - name: Check out repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
       - name: Set up Python
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
         with:
           python-version: "3.12"
           cache: pip
@@ -52,7 +52,7 @@ jobs:
 
       - name: Upload deterministic validator report
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: deterministic-validator-evaluation
           path: devops-ai-monitor-v2/reports/deterministic-evaluation.json
@@ -70,6 +70,8 @@ jobs:
           OLLAMA_URL: "http://127.0.0.1:11434"
           CORS_ALLOWED_ORIGINS: "http://127.0.0.1:3000"
           API_KEY: "ci-config-validation-placeholder"
+          GRAFANA_ADMIN_USER: "ci-config-validation-placeholder"
+          GRAFANA_ADMIN_PASSWORD: "ci-config-validation-placeholder"
         run: docker compose -f compose.production.yaml config --quiet
 
       - name: Build backend Docker image
@@ -117,10 +119,10 @@ jobs:
         working-directory: devops-ai-monitor-v2/frontend
     steps:
       - name: Check out repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
       - name: Set up Node.js
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: "22"
           cache: npm
@@ -151,7 +153,7 @@ jobs:
 
       - name: Upload browser test diagnostics
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: playwright-diagnostics
           path: |
@@ -166,17 +168,17 @@ jobs:
       contents: read
     steps:
       - name: Check out repository (full history for secret scan)
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           fetch-depth: 0
 
       - name: Secret scanning (gitleaks)
-        uses: gitleaks/gitleaks-action@v2
+        uses: gitleaks/gitleaks-action@ff98106e4c7b2bc287b24eaf42907196329070c7 # v2.3.9
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
       - name: Set up Python
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
         with:
           python-version: "3.12"
 
@@ -188,7 +190,7 @@ jobs:
           pip-audit -r requirements.txt
 
       - name: Set up Node.js
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: "22"
           cache: npm
@@ -203,7 +205,7 @@ jobs:
         run: docker build -t devops-ai-monitor:scan .
 
       - name: Scan backend image vulnerabilities (Trivy)
-        uses: aquasecurity/trivy-action@0.29.0
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
         with:
           image-ref: devops-ai-monitor:scan
           format: table
@@ -212,7 +214,7 @@ jobs:
           exit-code: "1"
 
       - name: Generate backend image SPDX SBOM
-        uses: anchore/sbom-action@v0
+        uses: anchore/sbom-action@dfcb83b97731532d72be422cbc51ee64adb6fd56 # v0.24.4
         with:
           image: devops-ai-monitor:scan
           format: spdx-json
@@ -220,7 +222,7 @@ jobs:
           upload-artifact: false
 
       - name: Generate frontend lockfile SPDX SBOM
-        uses: anchore/sbom-action@v0
+        uses: anchore/sbom-action@dfcb83b97731532d72be422cbc51ee64adb6fd56 # v0.24.4
         with:
           path: devops-ai-monitor-v2/frontend
           format: spdx-json
@@ -229,7 +231,7 @@ jobs:
 
       - name: Upload SBOM and audit artifacts
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: supply-chain-reports
           path: |
