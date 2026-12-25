@@ -8,10 +8,13 @@ import {
   Container as ContainerIcon,
   Cpu,
   HardDrive,
+  Monitor,
+  Moon,
   Network,
   RefreshCw,
   Server,
   ShieldAlert,
+  Sun,
   Zap,
   BookOpenCheck,
 } from 'lucide-react'
@@ -28,6 +31,7 @@ import { MetricCharts } from './components/MetricCharts'
 import { StatusBadge } from './components/StatusBadge'
 import { useMetrics } from './hooks/useMetrics'
 import { usePolling } from './hooks/usePolling'
+import { useTheme, type ThemePreference } from './hooks/useTheme'
 import { api } from './services/api'
 import type {
   ContainerDiagnostics,
@@ -60,6 +64,7 @@ function asContainerSortKey(value: string): ContainerSortKey {
 }
 
 export default function App() {
+  const { preference: themePreference, resolvedTheme, setPreference: setThemePreference } = useTheme()
   const loadHealth = useCallback((signal: AbortSignal) => api.health(signal), [])
   const loadContainers = useCallback((signal: AbortSignal) => api.containers(signal), [])
   const loadMonitor = useCallback((signal: AbortSignal) => api.monitorStatus(signal), [])
@@ -487,6 +492,25 @@ export default function App() {
             <span className="local-badge"><span /> LOCAL ENVIRONMENT</span>
             <span className="topbar-divider" />
             <span className="topbar-clock">{lastRefresh ? `Updated ${formatDate(lastRefresh)}` : 'Connecting…'}</span>
+            <div className="theme-toggle" role="group" aria-label="Color theme">
+              {([
+                { id: 'light', label: 'Light theme', icon: Sun },
+                { id: 'dark', label: 'Dark theme', icon: Moon },
+                { id: 'system', label: 'System theme', icon: Monitor },
+              ] as Array<{ id: ThemePreference; label: string; icon: typeof Sun }>).map(({ id, label, icon: Icon }) => (
+                <button
+                  key={id}
+                  type="button"
+                  className={themePreference === id ? 'theme-toggle-button theme-toggle-active' : 'theme-toggle-button'}
+                  aria-label={label}
+                  aria-pressed={themePreference === id}
+                  title={label}
+                  onClick={() => setThemePreference(id)}
+                >
+                  <Icon size={14} aria-hidden="true" />
+                </button>
+              ))}
+            </div>
             <button type="button" className="icon-button refresh-button" aria-label="Refresh dashboard data" title="Refresh dashboard data" onClick={() => { healthState.refresh(); containersState.refresh(); monitorState.refresh(); incidentsState.refresh(); investigationsState.refresh(); queueState.refresh(); knowledgeState.refresh() }}><RefreshCw size={15} aria-hidden="true" /></button>
           </div>
         </header>
@@ -590,6 +614,7 @@ export default function App() {
                     onRangeChange={setMetricRange}
                     containerName={selectedContainer?.name}
                     loading={metricState.loading}
+                    theme={resolvedTheme}
                   />
                 </div>
               </>

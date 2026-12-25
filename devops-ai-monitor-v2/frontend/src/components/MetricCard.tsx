@@ -35,7 +35,7 @@ function Sparkline({ points, stroke }: { points: number[]; stroke: string }) {
 }
 
 export function MetricCard({ label, value, detail, trend, icon: Icon, tone, headline = false, sparkline }: Props) {
-  const sparkStroke = tone === 'red' ? '#ef4444' : tone === 'amber' ? '#eab308' : tone === 'green' ? '#22c55e' : '#6e7bf2'
+  const sparkStroke = tone === 'red' ? 'var(--red)' : tone === 'amber' ? 'var(--amber)' : tone === 'green' ? 'var(--green)' : 'var(--accent)'
   return (
     <article className={`metric-card metric-card-${tone} ${headline ? 'metric-card-headline' : ''}`}>
       <div className="metric-card-top">

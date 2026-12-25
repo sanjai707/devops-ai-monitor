@@ -3,10 +3,26 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <meta name="theme-color" content="#090d13" />
+    <meta name="theme-color" content="#111217" />
     <meta name="description" content="DevOps AI Monitor — local Docker observability and incident investigation." />
     <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
     <title>DevOps AI Monitor</title>
+    <script>
+      (function () {
+        try {
+          var pref = localStorage.getItem('opsmonitor-theme') || 'system';
+          var valid = pref === 'light' || pref === 'dark' || pref === 'system' ? pref : 'system';
+          var dark = window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches;
+          var resolved = valid === 'system' ? (dark ? 'dark' : 'light') : valid;
+          document.documentElement.dataset.theme = resolved;
+          document.documentElement.style.colorScheme = resolved;
+          var meta = document.querySelector('meta[name="theme-color"]');
+          if (meta) meta.setAttribute('content', resolved === 'light' ? '#f6f7f9' : '#111217');
+        } catch (e) {
+          document.documentElement.dataset.theme = 'dark';
+        }
+      })();
+    </script>
   </head>
   <body>
     <div id="root"></div>

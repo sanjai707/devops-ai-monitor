@@ -376,5 +376,21 @@ test('deep-linked views, container/incident filters & sort, metric time ranges, 
   await page.goBack()
   await expect(page.getByRole('heading', { level: 1, name: 'AI investigations' })).toBeVisible()
 
+  // Theme toggle: light -> persist across reload -> dark -> system
+  await page.getByRole('button', { name: 'Light theme' }).click()
+  await expect(page.locator('html')).toHaveAttribute('data-theme', 'light')
+  await expect(page.getByRole('button', { name: 'Light theme' })).toHaveAttribute('aria-pressed', 'true')
+  await page.reload()
+  await expect(page.locator('html')).toHaveAttribute('data-theme', 'light')
+  expect(await page.evaluate(() => localStorage.getItem('opsmonitor-theme'))).toBe('light')
+
+  await page.getByRole('button', { name: 'Dark theme' }).click()
+  await expect(page.locator('html')).toHaveAttribute('data-theme', 'dark')
+  expect(await page.evaluate(() => localStorage.getItem('opsmonitor-theme'))).toBe('dark')
+
+  await page.getByRole('button', { name: 'System theme' }).click()
+  await expect(page.getByRole('button', { name: 'System theme' })).toHaveAttribute('aria-pressed', 'true')
+  expect(await page.evaluate(() => localStorage.getItem('opsmonitor-theme'))).toBe('system')
+
   expect(pageErrors).toEqual([])
 })

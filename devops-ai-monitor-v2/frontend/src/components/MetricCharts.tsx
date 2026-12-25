@@ -32,6 +32,7 @@ type Props = {
   historyError?: string | null
   rangeMinutes: MetricRangeMinutes
   onRangeChange: (minutes: MetricRangeMinutes) => void
+  theme?: 'dark' | 'light'
 }
 
 function formatAxisTime(value: string | number, rangeMinutes: MetricRangeMinutes): string {
@@ -43,7 +44,7 @@ function formatAxisTime(value: string | number, rangeMinutes: MetricRangeMinutes
   return date.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: rangeMinutes <= 15 ? '2-digit' : undefined })
 }
 
-function UsageChart({ title, dataKey, color, data, formatter, emptyMessage, badgeText }: {
+function UsageChart({ title, dataKey, color, data, formatter, emptyMessage, badgeText, theme }: {
   title: string
   dataKey: keyof Omit<ChartDatum, 'time'>
   color: string
@@ -51,7 +52,20 @@ function UsageChart({ title, dataKey, color, data, formatter, emptyMessage, badg
   formatter: (value: number) => string
   emptyMessage: string
   badgeText: string
+  theme: 'dark' | 'light'
 }) {
+  const isLight = theme === 'light'
+  const gridColor = isLight ? '#e6e9f0' : '#262b35'
+  const tickColor = isLight ? '#606878' : '#7e8694'
+  const tooltipStyle = {
+    background: isLight ? '#ffffff' : '#14161c',
+    border: isLight ? '1px solid #d5dae3' : '1px solid #303642',
+    borderRadius: 8,
+    boxShadow: isLight ? '0 8px 24px rgba(15, 23, 42, 0.12)' : '0 8px 24px rgba(0,0,0,0.45)',
+    color: isLight ? '#14171f' : '#e6e9ef',
+    fontSize: 12,
+  }
+  const tooltipLabelColor = isLight ? '#606878' : '#9aa2b1'
   const validPointCount = data.filter((point) => point[dataKey] !== null).length
   return (
     <div className="chart-panel">
@@ -67,35 +81,28 @@ function UsageChart({ title, dataKey, color, data, formatter, emptyMessage, badg
             <AreaChart data={data} margin={{ top: 12, right: 14, left: 4, bottom: 2 }}>
               <defs>
                 <linearGradient id={`fill-${dataKey}`} x1="0" y1="0" x2="0" y2="1">
-                  <stop offset="0%" stopColor={color} stopOpacity={0.2} />
+                  <stop offset="0%" stopColor={color} stopOpacity={isLight ? 0.18 : 0.2} />
                   <stop offset="100%" stopColor={color} stopOpacity={0.0} />
                 </linearGradient>
               </defs>
-              <CartesianGrid stroke="#262b35" strokeDasharray="2 4" vertical={false} />
+              <CartesianGrid stroke={gridColor} strokeDasharray="2 4" vertical={false} />
               <XAxis
                 dataKey="time"
                 tickLine={false}
                 axisLine={false}
-                tick={{ fill: '#7e8694', fontSize: 11 }}
+                tick={{ fill: tickColor, fontSize: 11 }}
                 minTickGap={34}
               />
               <YAxis
                 width={66}
                 tickLine={false}
                 axisLine={false}
-                tick={{ fill: '#7e8694', fontSize: 11 }}
+                tick={{ fill: tickColor, fontSize: 11 }}
                 tickFormatter={(value) => formatter(Number(value))}
               />
               <Tooltip
-                contentStyle={{
-                  background: '#14161c',
-                  border: '1px solid #303642',
-                  borderRadius: 8,
-                  boxShadow: '0 8px 24px rgba(0,0,0,0.45)',
-                  color: '#e6e9ef',
-                  fontSize: 12,
-                }}
-                labelStyle={{ color: '#9aa2b1', marginBottom: 4 }}
+                contentStyle={tooltipStyle}
+                labelStyle={{ color: tooltipLabelColor, marginBottom: 4 }}
                 formatter={(value) => [value === null || value === undefined ? 'No sample' : formatter(Number(value)), title]}
               />
               <Area type="monotone" dataKey={dataKey} stroke={color} strokeWidth={1.75} fill={`url(#fill-${dataKey})`} connectNulls={false} isAnimationActive={false} activeDot={{ r: 3.5, strokeWidth: 0, fill: color }} />
@@ -131,7 +138,15 @@ export function MetricCharts({
   historyError = null,
   rangeMinutes,
   onRangeChange,
+  theme = 'dark',
 }: Props) {
+  const isLight = theme === 'light'
+  const palette = {
+    cpu: isLight ? '#4f5ae0' : '#6e7bf2',
+    memory: isLight ? '#647087' : '#8c96b0',
+    rx: isLight ? '#1f86a8' : '#52a8c7',
+    tx: isLight ? '#738096' : '#6f7d91',
+  }
   const windowMatches = persistedHistory?.window?.minutes === rangeMinutes
   const persistedSamples = windowMatches ? (persistedHistory?.samples || []) : []
   const persistedData: ChartDatum[] = persistedSamples.flatMap((sample) => sample.observed_at ? [{
@@ -234,12 +249,12 @@ export function MetricCharts({
         </div>
       )}
       <div className="chart-grid">
-        <UsageChart title="CPU utilization" dataKey="cpu" color="#6e7bf2" data={data} formatter={(value) => `${value.toFixed(0)}%`} emptyMessage={emptyMessage} badgeText={badgeText} />
-        <UsageChart title="Memory utilization" dataKey="memory" color="#8c96b0" data={data} formatter={(value) => `${value.toFixed(0)}%`} emptyMessage={emptyMessage} badgeText={badgeText} />
-        <UsageChart title="Network RX · cumulative" dataKey="networkRx" color="#52a8c7" data={data} formatter={formatBytes} emptyMessage={emptyMessage} badgeText={badgeText} />
-        <UsageChart title="Network TX · cumulative" dataKey="networkTx" color="#6f7d91" data={data} formatter={formatBytes} emptyMessage={emptyMessage} badgeText={badgeText} />
-        <UsageChart title="Network RX · throughput" dataKey="networkRxRate" color="#52a8c7" data={data} formatter={(value) => `${formatBytes(value)}/s`} emptyMessage={usingSession ? 'Throughput requires persisted samples' : emptyMessage} badgeText={usingSession ? 'Unavailable' : badgeText} />
-        <UsageChart title="Network TX · throughput" dataKey="networkTxRate" color="#6f7d91" data={data} formatter={(value) => `${formatBytes(value)}/s`} emptyMessage={usingSession ? 'Throughput requires persisted samples' : emptyMessage} badgeText={usingSession ? 'Unavailable' : badgeText} />
+        <UsageChart theme={theme} title="CPU utilization" dataKey="cpu" color={palette.cpu} data={data} formatter={(value) => `${value.toFixed(0)}%`} emptyMessage={emptyMessage} badgeText={badgeText} />
+        <UsageChart theme={theme} title="Memory utilization" dataKey="memory" color={palette.memory} data={data} formatter={(value) => `${value.toFixed(0)}%`} emptyMessage={emptyMessage} badgeText={badgeText} />
+        <UsageChart theme={theme} title="Network RX · cumulative" dataKey="networkRx" color={palette.rx} data={data} formatter={formatBytes} emptyMessage={emptyMessage} badgeText={badgeText} />
+        <UsageChart theme={theme} title="Network TX · cumulative" dataKey="networkTx" color={palette.tx} data={data} formatter={formatBytes} emptyMessage={emptyMessage} badgeText={badgeText} />
+        <UsageChart theme={theme} title="Network RX · throughput" dataKey="networkRxRate" color={palette.rx} data={data} formatter={(value) => `${formatBytes(value)}/s`} emptyMessage={usingSession ? 'Throughput requires persisted samples' : emptyMessage} badgeText={usingSession ? 'Unavailable' : badgeText} />
+        <UsageChart theme={theme} title="Network TX · throughput" dataKey="networkTxRate" color={palette.tx} data={data} formatter={(value) => `${formatBytes(value)}/s`} emptyMessage={usingSession ? 'Throughput requires persisted samples' : emptyMessage} badgeText={usingSession ? 'Unavailable' : badgeText} />
       </div>
       <div className="network-note">
         <span><ArrowDownToLine size={13} /> RX <b>{available ? formatBytes(rx) : 'Unavailable'}</b></span>

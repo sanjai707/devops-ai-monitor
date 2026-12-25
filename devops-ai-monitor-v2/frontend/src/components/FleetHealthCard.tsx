@@ -62,7 +62,7 @@ export function FleetHealthCard({
                 cy="48"
                 r={RADIUS}
                 fill="none"
-                stroke="rgba(255,255,255,0.06)"
+                stroke="var(--track-bg)"
                 strokeWidth="10"
               />
               {arcs.map((arc) => arc.length > 0 && (
