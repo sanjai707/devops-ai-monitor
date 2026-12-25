@@ -69,12 +69,12 @@ export function IncidentCenter({
       <div className="panel-header table-panel-header">
         <div>
           <p className="eyebrow">ALERT MANAGEMENT</p>
-          <h2>
-            Incident center{' '}
+          <div className="panel-title-row">
+            <h2>Incident center</h2>
             <span className={`count-chip ${activeCount ? 'count-alert' : ''}`}>
               {hasFilters ? `${filtered.length} shown · ${activeCount} active` : `${activeCount} active`}
             </span>
-          </h2>
+          </div>
           <p className="section-description">Review evidence, acknowledge alerts, and track resolution.</p>
         </div>
         <div className="table-controls">
@@ -131,12 +131,40 @@ export function IncidentCenter({
           )}
         </div>
       </div>
-      <div className="table-wrap">
+      <div className="filter-chip-row" aria-label="Quick incident severity filters">
+        {[
+          { value: 'all', label: 'All severities' },
+          { value: 'critical', label: 'Critical', dot: 'red' },
+          { value: 'warning', label: 'Warning', dot: 'amber' },
+          { value: 'info', label: 'Info', dot: 'sky' },
+        ].map((chip) => (
+          <button
+            key={chip.value}
+            type="button"
+            className={severityFilter === chip.value ? 'filter-chip filter-chip-active' : 'filter-chip'}
+            aria-pressed={severityFilter === chip.value}
+            onClick={() => onSeverityFilterChange(chip.value)}
+          >
+            {chip.dot && <span className={`legend-dot dot-${chip.dot}`} aria-hidden="true" />}
+            {chip.label}
+          </button>
+        ))}
+      </div>
+      <div className="table-wrap table-sticky-wrap">
         <table aria-busy={loading}>
           <thead><tr><th scope="col">Incident</th><th scope="col">Severity</th><th scope="col">Status</th><th scope="col">Created</th><th scope="col">Acknowledgement</th><th scope="col">Actions</th></tr></thead>
           <tbody>
+            {loading && incidents.length === 0 && [0, 1, 2].map((row) => (
+              <tr className="skeleton-row" key={`inc-skeleton-${row}`} aria-hidden="true">
+                <td colSpan={6}><div className="skeleton-bar" /></td>
+              </tr>
+            ))}
             {filtered.map((incident) => (
-              <tr key={incident.id} className={selectedId === incident.id ? 'selected-row' : ''} onClick={() => onSelect(incident)}>
+              <tr
+                key={incident.id}
+                className={`incident-row incident-severity-${incident.severity.toLowerCase()} ${selectedId === incident.id ? 'selected-row' : ''}`}
+                onClick={() => onSelect(incident)}
+              >
                 <td><button type="button" className="incident-title-button" onClick={(event) => { event.stopPropagation(); onSelect(incident) }}><span className={`severity-mark ${incident.severity}`} /><span><strong>{incident.title}</strong><small>#{incident.id} · {incident.container_name} · {incident.type}</small></span></button></td>
                 <td><StatusBadge value={incident.severity} /></td>
                 <td><StatusBadge value={incident.status} /></td>
@@ -153,12 +181,12 @@ export function IncidentCenter({
                 </td>
               </tr>
             ))}
-            {filtered.length === 0 && (
+            {!loading && filtered.length === 0 && (
               <tr>
                 <td colSpan={6}>
                   <div className="empty-state">
-                    <ShieldAlert size={20} aria-hidden="true" />
-                    <span>{loading ? 'Loading incident records…' : incidents.length ? 'No incidents match these filters.' : 'No incidents recorded. Monitoring is active.'}</span>
+                    <span className="empty-icon"><ShieldAlert size={20} aria-hidden="true" /></span>
+                    <span>{incidents.length ? 'No incidents match these filters.' : 'No incidents recorded. Monitoring is active.'}</span>
                     {incidents.length > 0 && hasFilters && (
                       <button type="button" className="small-action" onClick={onClearFilters}>Clear filters</button>
                     )}

@@ -95,9 +95,10 @@ export function ContainerTable({
       <div className="panel-header table-panel-header">
         <div>
           <p className="eyebrow">DOCKER ENGINE</p>
-          <h2>
-            Containers <span className="count-chip">{filtered.length === containers.length ? containers.length : `${filtered.length} of ${containers.length}`}</span>
-          </h2>
+          <div className="panel-title-row">
+            <h2>Containers</h2>
+            <span className="count-chip">{filtered.length === containers.length ? containers.length : `${filtered.length} of ${containers.length}`}</span>
+          </div>
           <p className="section-description">Infrastructure inventory and current resource usage.</p>
         </div>
         <div className="table-controls">
@@ -152,7 +153,26 @@ export function ContainerTable({
           )}
         </div>
       </div>
-      <div className="table-wrap">
+      <div className="filter-chip-row" aria-label="Quick container status filters">
+        {[
+          { value: 'all', label: 'All' },
+          { value: 'running', label: 'Running' },
+          { value: 'unhealthy', label: 'Unhealthy' },
+          { value: 'exited', label: 'Stopped' },
+          { value: 'paused', label: 'Paused' },
+        ].map((chip) => (
+          <button
+            key={chip.value}
+            type="button"
+            className={statusFilter === chip.value ? 'filter-chip filter-chip-active' : 'filter-chip'}
+            aria-pressed={statusFilter === chip.value}
+            onClick={() => onStatusFilterChange(chip.value)}
+          >
+            {chip.label}
+          </button>
+        ))}
+      </div>
+      <div className="table-wrap table-sticky-wrap">
         <table aria-busy={loading}>
           <thead>
             <tr>
@@ -177,6 +197,11 @@ export function ContainerTable({
             </tr>
           </thead>
           <tbody>
+            {loading && containers.length === 0 && [0, 1, 2].map((row) => (
+              <tr className="skeleton-row" key={`skeleton-${row}`} aria-hidden="true">
+                <td colSpan={8}><div className="skeleton-bar" /></td>
+              </tr>
+            ))}
             {filtered.map((container) => {
               const metric = metrics[container.id]
               const detail = diagnostics[container.id]
@@ -186,7 +211,7 @@ export function ContainerTable({
                     <div className="container-cell"><span className="container-symbol"><Server size={15} /></span><span><strong>{container.name}</strong><small>{shortId(container.id)} · {container.image}</small></span></div>
                   </td>
                   <td><StatusBadge value={container.status} /></td>
-                  <td>{detail?.health_status ? <StatusBadge value={detail.health_status} /> : <span className="muted-text">Not configured</span>}</td>
+                  <td>{detail?.health_status ? <StatusBadge value={detail.health_status} /> : <span className="muted-text">No probe</span>}</td>
                   <td><MetricCell value={metric?.cpu_percent} /></td>
                   <td><MetricCell value={metric?.memory_percent} /></td>
                   <td className="numeric-cell">{detail?.restart_count ?? '—'}</td>
@@ -195,12 +220,12 @@ export function ContainerTable({
                 </tr>
               )
             })}
-            {filtered.length === 0 && (
+            {!loading && filtered.length === 0 && (
               <tr>
                 <td colSpan={8}>
                   <div className="empty-state">
-                    <Server size={20} aria-hidden="true" />
-                    <span>{loading ? 'Loading Docker inventory…' : containers.length ? 'No containers match your filters.' : 'No containers returned by Docker.'}</span>
+                    <span className="empty-icon"><Server size={20} aria-hidden="true" /></span>
+                    <span>{containers.length ? 'No containers match your filters.' : 'No containers returned by Docker.'}</span>
                     {containers.length > 0 && hasFilters && (
                       <button type="button" className="small-action" onClick={onClearFilters}>Clear filters</button>
                     )}
@@ -216,7 +241,15 @@ export function ContainerTable({
 }
 
 function MetricCell({ value }: { value?: number }) {
-  if (value === undefined) return <span className="muted-text">Unavailable</span>
-  const tone = value >= 95 ? 'metric-danger' : value >= 80 ? 'metric-warning' : 'metric-good'
-  return <span className={`metric-cell ${tone}`}>{formatPercent(value)}</span>
+  if (value === undefined) return <span className="muted-text">—</span>
+  const clamped = Math.max(0, Math.min(100, value))
+  const tone = value >= 90 ? 'danger' : value >= 75 ? 'warning' : 'good'
+  return (
+    <div className="metric-bar-cell">
+      <div className="mini-bar-track" aria-hidden="true">
+        <div className={`mini-bar-fill fill-${tone}`} style={{ width: `${clamped}%` }} />
+      </div>
+      <span className={`metric-cell metric-${tone}`}>{formatPercent(value)}</span>
+    </div>
+  )
 }

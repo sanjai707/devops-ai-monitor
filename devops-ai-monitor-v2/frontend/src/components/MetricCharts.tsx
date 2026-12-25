@@ -64,22 +64,42 @@ function UsageChart({ title, dataKey, color, data, formatter, emptyMessage, badg
           <div className="chart-empty"><Activity size={17} aria-hidden="true" /><span>{emptyMessage}</span></div>
         ) : (
           <ResponsiveContainer width="100%" height="100%">
-            <AreaChart data={data} margin={{ top: 10, right: 6, left: -20, bottom: 0 }}>
+            <AreaChart data={data} margin={{ top: 12, right: 14, left: 4, bottom: 2 }}>
               <defs>
                 <linearGradient id={`fill-${dataKey}`} x1="0" y1="0" x2="0" y2="1">
-                  <stop offset="0%" stopColor={color} stopOpacity={0.22} />
-                  <stop offset="95%" stopColor={color} stopOpacity={0.01} />
+                  <stop offset="0%" stopColor={color} stopOpacity={0.32} />
+                  <stop offset="70%" stopColor={color} stopOpacity={0.07} />
+                  <stop offset="100%" stopColor={color} stopOpacity={0.0} />
                 </linearGradient>
               </defs>
-              <CartesianGrid stroke="#202a36" vertical={false} />
-              <XAxis dataKey="time" tickLine={false} axisLine={false} tick={{ fill: '#667487', fontSize: 10 }} minTickGap={30} />
-              <YAxis tickLine={false} axisLine={false} tick={{ fill: '#667487', fontSize: 10 }} tickFormatter={(value) => formatter(Number(value))} />
+              <CartesianGrid stroke="rgba(255,255,255,0.06)" strokeDasharray="3 4" vertical={false} />
+              <XAxis
+                dataKey="time"
+                tickLine={false}
+                axisLine={false}
+                tick={{ fill: '#7c8599', fontSize: 11 }}
+                minTickGap={34}
+              />
+              <YAxis
+                width={66}
+                tickLine={false}
+                axisLine={false}
+                tick={{ fill: '#7c8599', fontSize: 11 }}
+                tickFormatter={(value) => formatter(Number(value))}
+              />
               <Tooltip
-                contentStyle={{ background: '#111923', border: '1px solid #293544', borderRadius: 8, color: '#e8eef5', fontSize: 12 }}
-                labelStyle={{ color: '#91a0b2', marginBottom: 4 }}
+                contentStyle={{
+                  background: 'rgba(20, 23, 31, 0.96)',
+                  border: '1px solid rgba(255,255,255,0.12)',
+                  borderRadius: 10,
+                  boxShadow: '0 14px 36px rgba(0,0,0,0.48)',
+                  color: '#eef1f6',
+                  fontSize: 12,
+                }}
+                labelStyle={{ color: '#9aa3b5', marginBottom: 4 }}
                 formatter={(value) => [value === null || value === undefined ? 'No sample' : formatter(Number(value)), title]}
               />
-              <Area type="monotone" dataKey={dataKey} stroke={color} strokeWidth={2} fill={`url(#fill-${dataKey})`} connectNulls={false} />
+              <Area type="monotone" dataKey={dataKey} stroke={color} strokeWidth={2} fill={`url(#fill-${dataKey})`} connectNulls={false} isAnimationActive={false} activeDot={{ r: 4, strokeWidth: 0, fill: color }} />
             </AreaChart>
           </ResponsiveContainer>
         )}
@@ -215,12 +235,12 @@ export function MetricCharts({
         </div>
       )}
       <div className="chart-grid">
-        <UsageChart title="CPU utilization" dataKey="cpu" color="#5aa8ff" data={data} formatter={(value) => `${value.toFixed(0)}%`} emptyMessage={emptyMessage} badgeText={badgeText} />
-        <UsageChart title="Memory utilization" dataKey="memory" color="#aa8cff" data={data} formatter={(value) => `${value.toFixed(0)}%`} emptyMessage={emptyMessage} badgeText={badgeText} />
-        <UsageChart title="Network RX · cumulative" dataKey="networkRx" color="#4bc795" data={data} formatter={formatBytes} emptyMessage={emptyMessage} badgeText={badgeText} />
-        <UsageChart title="Network TX · cumulative" dataKey="networkTx" color="#f2b84b" data={data} formatter={formatBytes} emptyMessage={emptyMessage} badgeText={badgeText} />
-        <UsageChart title="Network RX · throughput" dataKey="networkRxRate" color="#72aeb4" data={data} formatter={(value) => `${formatBytes(value)}/s`} emptyMessage={usingSession ? 'Throughput requires persisted samples' : emptyMessage} badgeText={usingSession ? 'Unavailable' : badgeText} />
-        <UsageChart title="Network TX · throughput" dataKey="networkTxRate" color="#c49a69" data={data} formatter={(value) => `${formatBytes(value)}/s`} emptyMessage={usingSession ? 'Throughput requires persisted samples' : emptyMessage} badgeText={usingSession ? 'Unavailable' : badgeText} />
+        <UsageChart title="CPU utilization" dataKey="cpu" color="#7c84ff" data={data} formatter={(value) => `${value.toFixed(0)}%`} emptyMessage={emptyMessage} badgeText={badgeText} />
+        <UsageChart title="Memory utilization" dataKey="memory" color="#a78bfa" data={data} formatter={(value) => `${value.toFixed(0)}%`} emptyMessage={emptyMessage} badgeText={badgeText} />
+        <UsageChart title="Network RX · cumulative" dataKey="networkRx" color="#22c55e" data={data} formatter={formatBytes} emptyMessage={emptyMessage} badgeText={badgeText} />
+        <UsageChart title="Network TX · cumulative" dataKey="networkTx" color="#f59e0b" data={data} formatter={formatBytes} emptyMessage={emptyMessage} badgeText={badgeText} />
+        <UsageChart title="Network RX · throughput" dataKey="networkRxRate" color="#38bdf8" data={data} formatter={(value) => `${formatBytes(value)}/s`} emptyMessage={usingSession ? 'Throughput requires persisted samples' : emptyMessage} badgeText={usingSession ? 'Unavailable' : badgeText} />
+        <UsageChart title="Network TX · throughput" dataKey="networkTxRate" color="#f472b6" data={data} formatter={(value) => `${formatBytes(value)}/s`} emptyMessage={usingSession ? 'Throughput requires persisted samples' : emptyMessage} badgeText={usingSession ? 'Unavailable' : badgeText} />
       </div>
       <div className="network-note">
         <span><ArrowDownToLine size={13} /> RX <b>{available ? formatBytes(rx) : 'Unavailable'}</b></span>

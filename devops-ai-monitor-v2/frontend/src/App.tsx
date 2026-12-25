@@ -18,13 +18,13 @@ import {
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { ContainerTable, type ContainerSortKey } from './components/ContainerTable'
 import { ContainerDetails } from './components/ContainerDetails'
+import { FleetHealthCard } from './components/FleetHealthCard'
 import { IncidentCenter } from './components/IncidentCenter'
 import { InvestigationHistory } from './components/InvestigationHistory'
 import { InvestigationPanel } from './components/InvestigationPanel'
 import { KnowledgeCenter } from './components/KnowledgeCenter'
 import { MetricCard } from './components/MetricCard'
 import { MetricCharts } from './components/MetricCharts'
-import { SectionHeading } from './components/SectionHeading'
 import { StatusBadge } from './components/StatusBadge'
 import { useMetrics } from './hooks/useMetrics'
 import { usePolling } from './hooks/usePolling'
@@ -230,6 +230,8 @@ export default function App() {
   )
   const criticalIncidents = activeIncidents.filter((incident) => incident.severity === 'critical')
   const stoppedCount = containers.filter((container) => container.status.toLowerCase() !== 'running').length
+  const runningPct = containers.length ? `${Math.round((runningContainers.length / containers.length) * 100)}%` : undefined
+  const healthyRunning = Math.max(0, runningContainers.length - unhealthyCount)
   const lastRefresh = Math.max(
     healthState.lastUpdated || 0,
     containersState.lastUpdated || 0,
@@ -514,21 +516,29 @@ export default function App() {
           {actionError && <div className="global-error" role="alert"><AlertTriangle size={16} aria-hidden="true" /><span>{actionError}</span><button type="button" onClick={() => setActionError(null)}>Dismiss</button></div>}
 
           {isOverview && (
-            <section className="summary-grid" aria-label="Infrastructure summary">
-              <MetricCard label="Total containers" value={containersState.loading && !containersState.data ? '—' : containers.length} detail="Docker inventory" icon={ContainerIcon} tone="blue" />
-              <MetricCard label="Running" value={runningContainers.length} detail="Active workloads" icon={CheckCircle2} tone="green" />
-              <MetricCard label="Stopped" value={stoppedCount} detail="Not currently running" icon={Box} tone="amber" />
-              <MetricCard label="Unhealthy" value={unhealthyCount} detail="Docker health checks" icon={AlertTriangle} tone="red" />
-              <MetricCard label="Active incidents" value={activeIncidents.length} detail="Open or acknowledged" icon={ShieldAlert} tone="amber" />
-              <MetricCard label="Critical" value={criticalIncidents.length} detail="Requires attention" icon={Zap} tone="red" />
-            </section>
+            <>
+              <section className="summary-grid" aria-label="Infrastructure summary">
+                <MetricCard label="Total containers" value={containersState.loading && !containersState.data ? '—' : containers.length} detail="Docker inventory" icon={ContainerIcon} tone="blue" />
+                <MetricCard label="Running" value={runningContainers.length} detail={`${healthyRunning} passing health checks`} trend={runningPct} icon={CheckCircle2} tone="green" />
+                <MetricCard label="Stopped" value={stoppedCount} detail="Not currently running" icon={Box} tone="amber" />
+                <MetricCard label="Unhealthy" value={unhealthyCount} detail="Failing Docker probe" icon={AlertTriangle} tone="red" />
+                <MetricCard label="Active incidents" value={activeIncidents.length} detail="Open or in review" icon={ShieldAlert} tone="amber" />
+                <MetricCard label="Critical" value={criticalIncidents.length} detail="Immediate attention" icon={Zap} tone="red" />
+              </section>
+              <FleetHealthCard
+                totalContainers={containers.length}
+                runningCount={runningContainers.length}
+                stoppedCount={stoppedCount}
+                unhealthyCount={unhealthyCount}
+                incidents={incidents}
+              />
+            </>
           )}
 
           <div className="content-grid telemetry-grid">
             {showContainers && (
               <>
                 <section id="infrastructure" className="grid-span-full">
-                  {isOverview && <SectionHeading eyebrow="INFRASTRUCTURE" title="Container fleet" description="Select a container to inspect live metrics. Data is read from the Docker Engine API." />}
                   <ContainerTable
                     containers={containers}
                     metrics={metricState.metrics}
@@ -573,7 +583,6 @@ export default function App() {
             )}
             {showIncidents && (
               <section id="incidents" className="grid-span-full">
-                {isOverview && <SectionHeading eyebrow="INCIDENT RESPONSE" title="Incident center" description="Acknowledge and resolve alerts from the monitoring engine." />}
                 {incidentsState.error && <div className="inline-notice"><AlertCircle size={15} /> Incident API unavailable: {incidentsState.error}</div>}
                 <IncidentCenter
                   incidents={incidents}
@@ -607,7 +616,6 @@ export default function App() {
             )}
             {showInvestigations && (
               <section id="investigations" className="grid-span-full">
-                {isOverview && <SectionHeading eyebrow="AI-ASSISTED RESPONSE" title="Investigation workspace" description="Evidence-based analysis from local Qwen. Investigations are advisory only." />}
                 <div className="content-grid investigation-grid">
                   <InvestigationPanel
                     incident={selectedIncident}
@@ -640,7 +648,6 @@ export default function App() {
             )}
             {showKnowledge && (
               <section id="knowledge" className="grid-span-full">
-                {isOverview && <SectionHeading eyebrow="PERSISTENT MEMORY" title="Knowledge Center" description="Approved operational knowledge can be retrieved by future investigations." />}
                 <KnowledgeCenter
                   records={knowledgeState.data || []}
                   loading={knowledgeState.loading}
