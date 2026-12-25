@@ -12,8 +12,14 @@ RUN groupadd --system --gid 10001 appuser \
     && chown -R appuser:appuser /app /data
 
 COPY requirements.txt ./
+# Upgrade pip/setuptools for build time, install runtime dependencies, then
+# strip installer/packaging tooling (pip, setuptools, ensurepip) from the
+# runtime image to reduce attack surface and remove bundled pip-25.0.1 /
+# vendored setuptools==70.3.0 metadata (CVE-2025-47273).
 RUN pip install --no-cache-dir --upgrade pip "setuptools>=78.1.1" \
-    && pip install --no-cache-dir -r requirements.txt
+    && pip install --no-cache-dir -r requirements.txt \
+    && python -m pip uninstall -y pip setuptools \
+    && rm -rf /usr/local/lib/python3.12/ensurepip /usr/local/bin/pip*
 
 # Copy all backend Python modules and runtime packages so newly added
 # internal engines cannot be silently omitted from the image.
