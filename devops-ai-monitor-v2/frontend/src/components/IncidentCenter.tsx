@@ -131,25 +131,6 @@ export function IncidentCenter({
           )}
         </div>
       </div>
-      <div className="filter-chip-row" aria-label="Quick incident severity filters">
-        {[
-          { value: 'all', label: 'All severities' },
-          { value: 'critical', label: 'Critical', dot: 'red' },
-          { value: 'warning', label: 'Warning', dot: 'amber' },
-          { value: 'info', label: 'Info', dot: 'sky' },
-        ].map((chip) => (
-          <button
-            key={chip.value}
-            type="button"
-            className={severityFilter === chip.value ? 'filter-chip filter-chip-active' : 'filter-chip'}
-            aria-pressed={severityFilter === chip.value}
-            onClick={() => onSeverityFilterChange(chip.value)}
-          >
-            {chip.dot && <span className={`legend-dot dot-${chip.dot}`} aria-hidden="true" />}
-            {chip.label}
-          </button>
-        ))}
-      </div>
       <div className="table-wrap table-sticky-wrap">
         <table aria-busy={loading}>
           <thead><tr><th scope="col">Incident</th><th scope="col">Severity</th><th scope="col">Status</th><th scope="col">Created</th><th scope="col">Acknowledgement</th><th scope="col">Actions</th></tr></thead>

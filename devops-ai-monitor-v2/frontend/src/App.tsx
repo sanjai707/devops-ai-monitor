@@ -230,8 +230,12 @@ export default function App() {
   )
   const criticalIncidents = activeIncidents.filter((incident) => incident.severity === 'critical')
   const stoppedCount = containers.filter((container) => container.status.toLowerCase() !== 'running').length
-  const runningPct = containers.length ? `${Math.round((runningContainers.length / containers.length) * 100)}%` : undefined
   const healthyRunning = Math.max(0, runningContainers.length - unhealthyCount)
+  const fleetHealthPct = containers.length ? `${Math.round((healthyRunning / containers.length) * 100)}%` : '—'
+  const cpuSparkline = (persistedMetricHistoryState.data?.samples || [])
+    .map((sample) => sample.cpu_percent)
+    .filter((value): value is number => value !== null && Number.isFinite(value))
+    .slice(-24)
   const lastRefresh = Math.max(
     healthState.lastUpdated || 0,
     containersState.lastUpdated || 0,
@@ -518,12 +522,21 @@ export default function App() {
           {isOverview && (
             <>
               <section className="summary-grid" aria-label="Infrastructure summary">
-                <MetricCard label="Total containers" value={containersState.loading && !containersState.data ? '—' : containers.length} detail="Docker inventory" icon={ContainerIcon} tone="blue" />
-                <MetricCard label="Running" value={runningContainers.length} detail={`${healthyRunning} passing health checks`} trend={runningPct} icon={CheckCircle2} tone="green" />
-                <MetricCard label="Stopped" value={stoppedCount} detail="Not currently running" icon={Box} tone="amber" />
-                <MetricCard label="Unhealthy" value={unhealthyCount} detail="Failing Docker probe" icon={AlertTriangle} tone="red" />
-                <MetricCard label="Active incidents" value={activeIncidents.length} detail="Open or in review" icon={ShieldAlert} tone="amber" />
-                <MetricCard label="Critical" value={criticalIncidents.length} detail="Immediate attention" icon={Zap} tone="red" />
+                <MetricCard
+                  headline
+                  label="Fleet availability"
+                  value={containersState.loading && !containersState.data ? '—' : fleetHealthPct}
+                  detail={`${healthyRunning} of ${containers.length} healthy`}
+                  trend={selectedContainer ? `${selectedContainer.name} CPU` : undefined}
+                  sparkline={cpuSparkline}
+                  icon={CheckCircle2}
+                  tone={unhealthyCount > 0 ? 'amber' : 'green'}
+                />
+                <MetricCard label="Containers" value={containersState.loading && !containersState.data ? '—' : containers.length} detail={`${runningContainers.length} running · ${stoppedCount} stopped`} icon={ContainerIcon} tone="neutral" />
+                <MetricCard label="Stopped" value={stoppedCount} detail="Not running" icon={Box} tone={stoppedCount > 0 ? 'amber' : 'neutral'} />
+                <MetricCard label="Unhealthy" value={unhealthyCount} detail="Failing probe" icon={AlertTriangle} tone={unhealthyCount > 0 ? 'red' : 'neutral'} />
+                <MetricCard label="Active incidents" value={activeIncidents.length} detail="Open or in review" icon={ShieldAlert} tone={activeIncidents.length > 0 ? 'amber' : 'neutral'} />
+                <MetricCard label="Critical" value={criticalIncidents.length} detail="Immediate action" icon={Zap} tone={criticalIncidents.length > 0 ? 'red' : 'neutral'} />
               </section>
               <FleetHealthCard
                 totalContainers={containers.length}

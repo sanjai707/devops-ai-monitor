@@ -153,25 +153,6 @@ export function ContainerTable({
           )}
         </div>
       </div>
-      <div className="filter-chip-row" aria-label="Quick container status filters">
-        {[
-          { value: 'all', label: 'All' },
-          { value: 'running', label: 'Running' },
-          { value: 'unhealthy', label: 'Unhealthy' },
-          { value: 'exited', label: 'Stopped' },
-          { value: 'paused', label: 'Paused' },
-        ].map((chip) => (
-          <button
-            key={chip.value}
-            type="button"
-            className={statusFilter === chip.value ? 'filter-chip filter-chip-active' : 'filter-chip'}
-            aria-pressed={statusFilter === chip.value}
-            onClick={() => onStatusFilterChange(chip.value)}
-          >
-            {chip.label}
-          </button>
-        ))}
-      </div>
       <div className="table-wrap table-sticky-wrap">
         <table aria-busy={loading}>
           <thead>
