@@ -12,7 +12,7 @@ RUN groupadd --system --gid 10001 appuser \
     && chown -R appuser:appuser /app /data
 
 COPY requirements.txt ./
-RUN pip install --no-cache-dir --upgrade pip \
+RUN pip install --no-cache-dir --upgrade pip "setuptools>=78.1.1" \
     && pip install --no-cache-dir -r requirements.txt
 
 # Copy all backend Python modules and runtime packages so newly added
