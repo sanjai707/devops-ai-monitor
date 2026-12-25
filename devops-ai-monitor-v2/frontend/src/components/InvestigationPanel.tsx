@@ -1,10 +1,11 @@
-import { AlertTriangle, BrainCircuit, ClipboardCheck, FileSearch, ListChecks, RotateCw, ShieldCheck } from 'lucide-react'
-import { useState } from 'react'
+import { AlertTriangle, BrainCircuit, ClipboardCheck, Clock, FileSearch, ListChecks, RotateCw, ShieldCheck } from 'lucide-react'
+import { useEffect, useState } from 'react'
 import type {
   Incident,
   Investigation,
   InvestigationRecommendation,
   InvestigationFollowup,
+  InvestigationStatus,
   FollowupActionId,
 } from '../types/api'
 import { formatDate } from '../utils/format'
@@ -13,6 +14,7 @@ import { StatusBadge } from './StatusBadge'
 type Props = {
   incident: Incident | null
   investigation: Investigation | null
+  queueStatus?: InvestigationStatus | null
   loading: boolean
   error: string | null
   busy: boolean
@@ -21,6 +23,13 @@ type Props = {
   onInvestigate: (id: number) => void
   onApproveFollowup: (actionId: FollowupActionId) => void
   onFeedback: (feedbackType: string, userCorrection?: string) => void
+}
+
+function formatElapsed(seconds: number): string {
+  const safe = Math.max(0, Math.floor(seconds))
+  const mins = Math.floor(safe / 60)
+  const secs = safe % 60
+  return mins > 0 ? `${mins}m ${String(secs).padStart(2, '0')}s` : `${secs}s`
 }
 
 function StringList({ title, items, icon: Icon, tone = '' }: {
@@ -41,6 +50,7 @@ function StringList({ title, items, icon: Icon, tone = '' }: {
 export function InvestigationPanel({
   incident,
   investigation,
+  queueStatus,
   loading,
   error,
   busy,
@@ -52,6 +62,33 @@ export function InvestigationPanel({
 }: Props) {
   const result = investigation?.structured_json
   const [correction, setCorrection] = useState('')
+  const isInFlight = investigation?.status === 'pending' || investigation?.status === 'processing'
+  const [elapsedSeconds, setElapsedSeconds] = useState(0)
+
+  useEffect(() => {
+    if (!isInFlight && !busy) {
+      setElapsedSeconds(0)
+      return
+    }
+    const anchorIso = investigation?.updated_at || investigation?.created_at
+    const anchorMs = anchorIso ? Date.parse(anchorIso) : Date.now()
+    const startMs = Number.isFinite(anchorMs) ? Math.min(anchorMs, Date.now()) : Date.now()
+    const update = () => {
+      setElapsedSeconds(Math.max(0, Math.floor((Date.now() - startMs) / 1000)))
+    }
+    update()
+    const timer = window.setInterval(update, 1_000)
+    return () => window.clearInterval(timer)
+  }, [isInFlight, busy, investigation?.id, investigation?.status, investigation?.updated_at, investigation?.created_at])
+
+  const investigateButtonLabel = busy
+    ? 'Starting…'
+    : investigation?.status === 'processing'
+      ? 'Analyzing…'
+      : investigation?.status === 'pending'
+        ? 'Queued…'
+        : 'Investigate'
+
   const evidenceById = new Map((result?.evidence_inventory || []).map((item) => [item.id, item]))
 
   function EvidenceRefs({ ids }: { ids: string[] }) {
@@ -136,7 +173,18 @@ export function InvestigationPanel({
           <h2><BrainCircuit size={19} /> Investigation</h2>
           <p className="section-description">{incident ? `Incident #${incident.id} · ${incident.container_name}` : 'Select an incident to inspect its investigation.'}</p>
         </div>
-        {incident && <button className="button-secondary" disabled={busy || investigation?.status === 'pending' || investigation?.status === 'processing'} onClick={() => onInvestigate(incident.id)}><RotateCw size={14} className={busy ? 'spin' : ''} /> Investigate</button>}
+        {incident && (
+          <button
+            type="button"
+            className="button-secondary"
+            disabled={busy || isInFlight}
+            aria-busy={busy || isInFlight}
+            onClick={() => onInvestigate(incident.id)}
+          >
+            <RotateCw size={14} className={busy || isInFlight ? 'spin' : ''} aria-hidden="true" />
+            {investigateButtonLabel}
+          </button>
+        )}
       </div>
 
       {!incident ? (
@@ -158,8 +206,25 @@ export function InvestigationPanel({
             <span>{formatDate(investigation.investigated_at || investigation.updated_at)}</span>
           </div>
 
-          {investigation.status === 'failed' && <div className="inline-notice notice-error"><AlertTriangle size={15} /><span><b>Investigation failed.</b> {investigation.error_details || 'The worker could not complete this investigation.'}</span></div>}
-          {(investigation.status === 'pending' || investigation.status === 'processing') && <div className="inline-notice notice-info"><span className="loader" /> Investigation is {investigation.status}; this panel refreshes automatically.</div>}
+          {investigation.status === 'failed' && <div className="inline-notice notice-error" role="alert"><AlertTriangle size={15} aria-hidden="true" /><span><b>Investigation failed.</b> {investigation.error_details || 'The worker could not complete this investigation.'}</span></div>}
+          {isInFlight && (
+            <div className="inline-notice notice-info investigation-pending-banner" role="status" aria-live="polite">
+              <span className="loader" aria-hidden="true" />
+              <div className="pending-copy">
+                <strong>
+                  Investigation is {investigation.status}
+                  {queueStatus?.model ? ` · ${queueStatus.model}` : ''}
+                </strong>
+                <span>
+                  Local AI inference can take 30–120s. This panel refreshes every 5s; duplicate submissions are disabled while running.
+                  {queueStatus && queueStatus.queue_depth > 0 ? ` Queue depth: ${queueStatus.queue_depth}.` : ''}
+                </span>
+              </div>
+              <span className="elapsed-pill" aria-live="off" aria-label={`Elapsed time ${formatElapsed(elapsedSeconds)}`}>
+                <Clock size={12} aria-hidden="true" /> {formatElapsed(elapsedSeconds)}
+              </span>
+            </div>
+          )}
 
           {followups.length > 0 && (
             <div className="investigation-section followup-history">

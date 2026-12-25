@@ -193,3 +193,188 @@ test('dashboard incident actions and approved evidence follow-up use the browser
   })
   expect(pageErrors).toEqual([])
 })
+
+test('deep-linked views, container/incident filters & sort, metric time ranges, and slow-model UX', async ({ page }) => {
+  const metricRangeCalls: number[] = []
+  let investigatePostCount = 0
+  const pendingSince = new Date(Date.now() - 42_000).toISOString()
+
+  const containers = [
+    { id: 'aaa111111111', name: 'zeta-worker', image: 'worker:1', status: 'running' },
+    { id: 'bbb222222222', name: 'alpha-api', image: 'api:2', status: 'running' },
+    { id: 'ccc333333333', name: 'old-job', image: 'job:1', status: 'exited' },
+  ]
+  const metricsById: Record<string, Record<string, unknown>> = {
+    aaa111111111: { id: 'aaa111111111', name: 'zeta-worker', cpu_percent: 82.4, memory_usage_bytes: 500, memory_limit_bytes: 1000, memory_percent: 50, network_rx_bytes: 100, network_tx_bytes: 50, network_interfaces: ['eth0'] },
+    bbb222222222: { id: 'bbb222222222', name: 'alpha-api', cpu_percent: 12.1, memory_usage_bytes: 200, memory_limit_bytes: 1000, memory_percent: 20, network_rx_bytes: 80, network_tx_bytes: 40, network_interfaces: ['eth0'] },
+  }
+  const diagnosticsById: Record<string, Record<string, unknown>> = {
+    aaa111111111: { id: 'aaa111111111', name: 'zeta-worker', image: 'worker:1', status: 'running', running: true, paused: false, restarting: false, health_status: 'unhealthy', health_failing_streak: 2, exit_code: 0, oom_killed: false, restart_count: 5, restart_policy: 'always', started_at: null, finished_at: null, error: null },
+    bbb222222222: { id: 'bbb222222222', name: 'alpha-api', image: 'api:2', status: 'running', running: true, paused: false, restarting: false, health_status: 'healthy', health_failing_streak: 0, exit_code: 0, oom_killed: false, restart_count: 0, restart_policy: 'always', started_at: null, finished_at: null, error: null },
+    ccc333333333: { id: 'ccc333333333', name: 'old-job', image: 'job:1', status: 'exited', running: false, paused: false, restarting: false, health_status: null, health_failing_streak: 0, exit_code: 0, oom_killed: false, restart_count: 1, restart_policy: 'no', started_at: null, finished_at: null, error: null },
+  }
+  const incidents = [
+    {
+      id: 1,
+      fingerprint: 'inc-1',
+      container_id: 'aaa111111111',
+      container_name: 'zeta-worker',
+      type: 'high_cpu',
+      severity: 'critical',
+      title: 'CPU saturation spike',
+      status: 'open',
+      evidence: {},
+      created_at: pendingSince,
+      updated_at: pendingSince,
+      acknowledged_at: null,
+      resolved_at: null,
+    },
+    {
+      id: 2,
+      fingerprint: 'inc-2',
+      container_id: 'bbb222222222',
+      container_name: 'alpha-api',
+      type: 'restart_notice',
+      severity: 'info',
+      title: 'Info notice event',
+      status: 'open',
+      evidence: {},
+      created_at: pendingSince,
+      updated_at: pendingSince,
+      acknowledged_at: null,
+      resolved_at: null,
+    },
+  ]
+  const slowInvestigation = {
+    id: 99,
+    incident_id: 1,
+    status: 'processing',
+    summary: null,
+    root_cause: null,
+    confidence: null,
+    structured_json: null,
+    model_name: 'qwen2.5:3b',
+    investigated_at: null,
+    error_details: null,
+    attempts: 1,
+    created_at: pendingSince,
+    updated_at: pendingSince,
+  }
+
+  await page.route('**/api/**', async (route) => {
+    const request = route.request()
+    const url = new URL(request.url())
+    const path = url.pathname.replace(/^\/api/, '')
+    const method = request.method()
+    const json = (data: unknown, status = 200) =>
+      route.fulfill({ status, contentType: 'application/json', body: JSON.stringify(data) })
+
+    if (path === '/health') {
+      return json({ api: 'ok', docker: { connected: true }, ollama: { connected: true, model: 'qwen2.5:3b' } })
+    }
+    if (path === '/containers') return json(containers)
+    if (path === '/monitor/status') {
+      return json({ running: true, poll_interval_seconds: 10, poll_count: 1, last_poll_at: null, last_error: null, containers_observed: 3 })
+    }
+    if (path.endsWith('/diagnostics')) {
+      const id = path.split('/')[2]
+      return json(diagnosticsById[id] || {})
+    }
+    if (path.endsWith('/metrics')) {
+      const id = path.split('/')[2]
+      return json(metricsById[id] || { detail: 'No metrics' }, metricsById[id] ? 200 : 404)
+    }
+    if (path.includes('/metric-history')) {
+      const minutes = Number(url.searchParams.get('minutes') || '60')
+      metricRangeCalls.push(minutes)
+      const id = path.split('/')[2]
+      return json({
+        container_id: id,
+        window: { start: pendingSince, end: new Date().toISOString(), minutes },
+        samples: [],
+        summary: {
+          sample_count: 0,
+          first_sample_at: null,
+          last_sample_at: null,
+          avg_cpu_percent: null,
+          max_cpu_percent: null,
+          avg_memory_percent: null,
+          max_memory_percent: null,
+          max_restart_count: null,
+          counter_resets: 0,
+        },
+      })
+    }
+    if (path === '/incidents') return json(incidents)
+    if (path === '/incidents/1/investigation') return json(slowInvestigation)
+    if (path === '/incidents/1/investigation-followups') return json([])
+    if (path === '/incidents/1/investigate' && method === 'POST') {
+      investigatePostCount += 1
+      return json({ queued: true, investigation: slowInvestigation })
+    }
+    if (path === '/investigations') return json([slowInvestigation])
+    if (path === '/investigations/status') {
+      return json({ running: true, processing_investigation_id: 99, processing_incident_id: 1, last_error: null, last_completed_at: null, queue_depth: 2, investigations: { processing: 1 }, model: 'qwen2.5:3b' })
+    }
+    if (path === '/knowledge') return json([])
+    return json({ detail: 'Not found' }, 404)
+  })
+
+  const pageErrors: string[] = []
+  page.on('pageerror', (error) => pageErrors.push(error.message))
+
+  // Deep-link directly into Containers view with 24h range
+  await page.goto('/#/containers?range=1440&csort=cpu_desc')
+  await expect(page.getByRole('heading', { level: 1, name: 'Container fleet' })).toBeVisible()
+  await expect(page.getByRole('button', { name: 'Show last 24 hours' })).toHaveAttribute('aria-pressed', 'true')
+  await expect.poll(() => metricRangeCalls.includes(1440)).toBeTruthy()
+  await expect(page.getByText(/No persisted metric samples were recorded/i)).toBeVisible()
+
+  // Sort check: cpu_desc places zeta-worker (82.4%) before alpha-api (12.1%)
+  const containerRows = page.locator('tbody tr')
+  await expect(containerRows.first()).toContainText('zeta-worker')
+
+  // Status filter (unhealthy) + search + clear
+  await page.getByLabel('Filter containers by status').selectOption('unhealthy')
+  await expect(containerRows).toHaveCount(1)
+  await expect(containerRows.first()).toContainText('zeta-worker')
+  await page.getByLabel('Search containers').fill('nonexistent')
+  await expect(page.getByText('No containers match your filters.')).toBeVisible()
+  await page.getByRole('button', { name: 'Clear filters' }).click()
+  await expect(containerRows).toHaveCount(3)
+
+  // Switch metric time range to 7d (10080 minutes) and verify URL + honest empty state
+  await page.getByRole('button', { name: 'Show last 7 days' }).click()
+  await expect.poll(() => metricRangeCalls.includes(10080)).toBeTruthy()
+  expect(page.url()).toContain('range=10080')
+  await expect(page.getByText(/during the last 7 days/i)).toBeVisible()
+
+  // Navigate to Incidents view, filter by info severity and search
+  await page.getByRole('link', { name: /Incidents/i }).click()
+  await expect(page.getByRole('heading', { level: 1, name: 'Incident center' })).toBeVisible()
+  expect(page.url()).toContain('#/incidents')
+  await page.getByLabel('Filter incidents by severity').selectOption('info')
+  await expect(page.getByText('Info notice event')).toBeVisible()
+  await expect(page.getByText('CPU saturation spike')).toHaveCount(0)
+  await page.getByLabel('Search incidents').fill('notice')
+  await expect(page.getByText('Info notice event')).toBeVisible()
+  await page.getByRole('button', { name: 'Reset' }).click()
+
+  // Navigate to Investigations view and verify slow-model UX + disabled duplicate submit
+  await page.goto('/#/investigations?incident=1')
+  await expect(page.getByRole('heading', { level: 1, name: 'AI investigations' })).toBeVisible()
+  const analyzingButton = page.getByRole('button', { name: 'Analyzing…' })
+  await expect(analyzingButton).toBeDisabled()
+  await expect(page.getByText(/Investigation is processing/i)).toBeVisible()
+  await expect(page.getByText(/Queue depth: 2/i)).toBeVisible()
+  await expect(page.getByLabel(/Elapsed time/i)).toBeVisible()
+  expect(investigatePostCount).toBe(0)
+
+  // Verify browser history back/forward works cleanly
+  await page.getByRole('link', { name: /Overview/i }).click()
+  await expect(page.getByRole('heading', { level: 1, name: 'Operations overview' })).toBeVisible()
+  await page.goBack()
+  await expect(page.getByRole('heading', { level: 1, name: 'AI investigations' })).toBeVisible()
+
+  expect(pageErrors).toEqual([])
+})
