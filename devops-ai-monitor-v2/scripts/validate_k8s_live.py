@@ -311,13 +311,21 @@ def main() -> int:
     parser.add_argument("--log-sentinel", default="phase9d-mock-log-marker")
     args = parser.parse_args()
 
-    summary = run_validation(
-        namespace=args.namespace,
-        healthy_pod=args.healthy_pod,
-        unhealthy_pod=args.unhealthy_pod,
-        env_sentinel=args.env_sentinel,
-        log_sentinel=args.log_sentinel,
-    )
+    try:
+        summary = run_validation(
+            namespace=args.namespace,
+            healthy_pod=args.healthy_pod,
+            unhealthy_pod=args.unhealthy_pod,
+            env_sentinel=args.env_sentinel,
+            log_sentinel=args.log_sentinel,
+        )
+    except Exception as exc:
+        msg = str(exc).replace("\n", " ")[:300]
+        if os.getenv("GITHUB_ACTIONS") == "true":
+            print(f"::error::validate_k8s_live failed ({type(exc).__name__}): {msg}")
+        else:
+            print(f"ERROR ({type(exc).__name__}): {msg}", file=sys.stderr)
+        return 1
     print(json.dumps(summary, indent=2, sort_keys=True))
     return 0
 

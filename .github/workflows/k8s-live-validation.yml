@@ -301,24 +301,26 @@ jobs:
           chmod 0600 "${SA_KUBECONFIG}"
 
           echo "=== RBAC auth can-i checks (SA kubeconfig) ==="
-          can_get_pods=$(kubectl --kubeconfig="${SA_KUBECONFIG}" auth can-i get pods -n "${K8S_NAMESPACE}" || true)
-          can_list_events=$(kubectl --kubeconfig="${SA_KUBECONFIG}" auth can-i list events -n "${K8S_NAMESPACE}" || true)
-          can_get_podmetrics=$(kubectl --kubeconfig="${SA_KUBECONFIG}" auth can-i get pods.metrics.k8s.io -n "${K8S_NAMESPACE}" || true)
-          can_list_podmetrics=$(kubectl --kubeconfig="${SA_KUBECONFIG}" auth can-i list pods.metrics.k8s.io -n "${K8S_NAMESPACE}" || true)
-          can_get_logs=$(kubectl --kubeconfig="${SA_KUBECONFIG}" auth can-i get pods/log -n "${K8S_NAMESPACE}" || true)
-          can_create_pods=$(kubectl --kubeconfig="${SA_KUBECONFIG}" auth can-i create pods -n "${K8S_NAMESPACE}" || true)
-          can_get_secrets=$(kubectl --kubeconfig="${SA_KUBECONFIG}" auth can-i get secrets -n "${K8S_NAMESPACE}" || true)
-          can_get_nodes=$(kubectl --kubeconfig="${SA_KUBECONFIG}" auth can-i get nodes || true)
-          echo "can-i get pods=${can_get_pods} list events=${can_list_events} get/list podmetrics=${can_get_podmetrics}/${can_list_podmetrics} get pods/log=${can_get_logs}"
-          echo "can-i create pods=${can_create_pods} get secrets=${can_get_secrets} get nodes=${can_get_nodes}"
-          test "${can_get_pods}" = "yes"
-          test "${can_list_events}" = "yes"
-          test "${can_get_podmetrics}" = "yes"
-          test "${can_list_podmetrics}" = "yes"
-          test "${can_get_logs}" = "yes"
-          test "${can_create_pods}" = "no"
-          test "${can_get_secrets}" = "no"
-          test "${can_get_nodes}" = "no"
+          check_can_i() {
+            local expected="$1"
+            local label="$2"
+            shift 2
+            local actual
+            actual=$(kubectl --kubeconfig="${SA_KUBECONFIG}" auth can-i "$@" 2>/dev/null | tr -d '[:space:]' || true)
+            echo "can-i ${label}: ${actual} (expected ${expected})"
+            if [[ "${actual}" != "${expected}" ]]; then
+              echo "::error::RBAC check failed for ${label}: got '${actual}', expected '${expected}'"
+              exit 1
+            fi
+          }
+          check_can_i yes "get pods" get pods -n "${K8S_NAMESPACE}"
+          check_can_i yes "list events" list events -n "${K8S_NAMESPACE}"
+          check_can_i yes "get pods.metrics.k8s.io" get pods.metrics.k8s.io -n "${K8S_NAMESPACE}"
+          check_can_i yes "list pods.metrics.k8s.io" list pods.metrics.k8s.io -n "${K8S_NAMESPACE}"
+          check_can_i yes "get pods --subresource=log" get pods --subresource=log -n "${K8S_NAMESPACE}"
+          check_can_i no "create pods" create pods -n "${K8S_NAMESPACE}"
+          check_can_i no "get secrets" get secrets -n "${K8S_NAMESPACE}"
+          check_can_i no "get nodes" get nodes
 
           echo "=== RBAC write-deny proof (actual create attempt) ==="
           set +e
