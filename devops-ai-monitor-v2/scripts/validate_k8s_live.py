@@ -1,10 +1,12 @@
 """Validate the read-only KubernetesProvider against a live local/CI cluster API.
 
 Strictly read-only and emits sanitised summary output only (never prints bearer
-tokens, CA certificates, kubeconfig contents, or container env values).
+tokens, CA certificates, kubeconfig contents, or container env/secret values).
 
 Expected environment variables:
   KUBERNETES_ENABLED=true
+  KUBERNETES_METRICS_ENABLED=true   (optional; asserts live PodMetrics when true)
+  KUBERNETES_LOGS_ENABLED=true      (optional; asserts bounded redacted logs when true)
   KUBERNETES_API_SERVER=https://127.0.0.1:<port>
   KUBERNETES_BEARER_TOKEN_FILE=/path/to/sa-token
   KUBERNETES_CA_CERT_PATH=/path/to/ca.crt
@@ -39,8 +41,11 @@ def run_validation(
     healthy_pod: str,
     unhealthy_pod: str,
     env_sentinel: str,
+    log_sentinel: str,
 ) -> dict:
     provider = KubernetesProvider()
+    metrics_enabled = provider.is_metrics_enabled()
+    logs_enabled = provider.is_logs_enabled()
 
     # 1. Status & honest capability flags
     status = provider.status()
@@ -49,12 +54,24 @@ def run_validation(
         f"Expected healthy connected Kubernetes provider, got: {status.get('state')} ({status.get('error')})",
     )
     caps = set(provider.capabilities())
-    _require(ProviderCapability.METRICS.value not in caps, "metrics capability must not be claimed without metrics-server")
-    _require(ProviderCapability.LOGS.value not in caps, "logs capability must not be claimed in Phase 9B")
-    _require(ProviderCapability.FOLLOWUP_EVIDENCE.value not in caps, "followup_evidence capability must not be claimed in Phase 9B")
+    _require(
+        (ProviderCapability.METRICS.value in caps) == metrics_enabled,
+        "metrics capability flag must match KUBERNETES_METRICS_ENABLED",
+    )
+    _require(
+        (ProviderCapability.LOGS.value in caps) == logs_enabled,
+        "logs capability flag must match KUBERNETES_LOGS_ENABLED",
+    )
+    _require(ProviderCapability.FOLLOWUP_EVIDENCE.value not in caps, "followup_evidence capability must not be claimed")
     cap_details = status.get("capability_details") or {}
-    _require(cap_details.get("metrics") == "unavailable", "capability_details.metrics must be 'unavailable'")
-    _require(cap_details.get("logs") == "unavailable", "capability_details.logs must be 'unavailable'")
+    _require(
+        cap_details.get("metrics") == ("available" if metrics_enabled else "unavailable"),
+        "capability_details.metrics mismatch",
+    )
+    _require(
+        cap_details.get("logs") == ("available" if logs_enabled else "unavailable"),
+        "capability_details.logs mismatch",
+    )
 
     # 2. Resource listing + stable identity (UID-based)
     resources = provider.list_resources({"namespace": namespace, "resource_types": ["pod"], "limit": 50})
@@ -81,7 +98,6 @@ def run_validation(
         "healthy and unhealthy pods must have distinct stable_key values",
     )
 
-    # Confirm get_resource matches list_resources identity identically
     healthy_detail = provider.get_resource(healthy_ref)
     unhealthy_detail = provider.get_resource(unhealthy_ref)
     _require(healthy_detail["stable_key"] == healthy_res["stable_key"], "healthy stable_key mismatch between list and get")
@@ -94,6 +110,7 @@ def run_validation(
     _require(healthy_meta["health_status"] == "healthy", f"healthy pod health_status expected 'healthy', got {healthy_meta['health_status']}")
     _require(healthy_meta["ready_containers"] == 1 and healthy_meta["total_containers"] == 1, "healthy pod container readiness mismatch")
     _require(unhealthy_meta["health_status"] == "unhealthy", f"unhealthy pod health_status expected 'unhealthy', got {unhealthy_meta['health_status']}")
+    healthy_diag = provider.collect_diagnostics(healthy_ref)
     unhealthy_diag = provider.collect_diagnostics(unhealthy_ref)
     waiting_reasons = [cs.get("reason") for cs in unhealthy_diag.get("container_statuses", []) if cs.get("reason")]
     _require(
@@ -101,20 +118,28 @@ def run_validation(
         f"unhealthy pod expected restart_count>=1 or waiting reason, got restarts={unhealthy_meta['restart_count']} reasons={waiting_reasons}",
     )
 
-    # 4. Diagnostics + honest partial metrics (no fabricated usage)
-    healthy_diag = provider.collect_diagnostics(healthy_ref)
+    # 4. Metrics: live PodMetrics usage when enabled, otherwise honest spec/status only
     healthy_metrics = provider.get_metrics(healthy_ref)
     unhealthy_metrics = provider.get_metrics(unhealthy_ref)
-    for label, metrics in (("healthy", healthy_metrics), ("unhealthy", unhealthy_metrics)):
-        _require(metrics["metrics_server_available"] is False, f"{label} metrics_server_available must be False")
-        _require(metrics["availability"] == "partial", f"{label} metrics availability must be 'partial'")
-        _require(metrics["cpu_percent"] is None, f"{label} cpu_percent must be None")
-        _require(metrics["memory_usage_bytes"] is None, f"{label} memory_usage_bytes must be None")
-        _require(metrics["memory_percent"] is None, f"{label} memory_percent must be None")
-        _require(metrics["resource_requests"]["cpu_millicores"] == 20, f"{label} cpu request mismatch: {metrics['resource_requests']}")
-        _require(metrics["resource_limits"]["cpu_millicores"] == 100, f"{label} cpu limit mismatch: {metrics['resource_limits']}")
-        _require(metrics["resource_requests"]["memory_bytes"] == 16 * 1024 ** 2, f"{label} memory request mismatch")
-        _require(metrics["memory_limit_bytes"] == 64 * 1024 ** 2, f"{label} memory limit mismatch")
+    _require(healthy_metrics["resource_requests"]["cpu_millicores"] == 20, "healthy cpu request mismatch")
+    _require(healthy_metrics["resource_limits"]["cpu_millicores"] == 100, "healthy cpu limit mismatch")
+    _require(healthy_metrics["resource_requests"]["memory_bytes"] == 16 * 1024 ** 2, "healthy memory request mismatch")
+    _require(healthy_metrics["memory_limit_bytes"] == 64 * 1024 ** 2, "healthy memory limit mismatch")
+
+    if metrics_enabled:
+        _require(
+            healthy_metrics["metrics_server_available"] is True,
+            f"Expected live PodMetrics for {healthy_ref}, got error={healthy_metrics.get('metrics_server_error')}",
+        )
+        _require(healthy_metrics["metrics_source"] == "kubernetes_metrics_server", "metrics_source mismatch")
+        _require(healthy_metrics["cpu_nanocores"] is not None and healthy_metrics["cpu_nanocores"] >= 0, "cpu_nanocores missing")
+        _require(healthy_metrics["memory_usage_bytes"] is not None and healthy_metrics["memory_usage_bytes"] > 0, "memory_usage_bytes must be > 0")
+        _require(bool(healthy_metrics.get("metrics_timestamp")), "metrics_timestamp missing")
+        _require(healthy_metrics["availability"] in {"collected", "stale"}, f"unexpected availability: {healthy_metrics['availability']}")
+    else:
+        _require(healthy_metrics["metrics_server_available"] is False, "metrics_server_available must be False when disabled")
+        _require(healthy_metrics["cpu_percent"] is None, "cpu_percent must be None when disabled")
+        _require(healthy_metrics["memory_usage_bytes"] is None, "memory_usage_bytes must be None when disabled")
 
     # 5. Bounded events from the live API
     events = provider.get_events(resource_id=unhealthy_ref, window={"limit": 20})
@@ -126,35 +151,72 @@ def run_validation(
         _require(bool(evt.get("first_seen")) and bool(evt.get("last_seen")), "event missing first_seen/last_seen")
         _require(isinstance(evt.get("involved_object"), dict), "event missing involved_object")
 
-    # 6. Evidence inventory + coverage + facts honesty
-    inventory = build_kubernetes_evidence_inventory(
+    # 6. Logs: opt-in bounded + redacted tail
+    healthy_logs = None
+    logs_byte_truncated = None
+    if logs_enabled:
+        healthy_logs = provider.get_logs(healthy_ref, {"tail": 20, "max_bytes": 20_000})
+        _require(healthy_logs["redacted"] is True, "logs.redacted must be True")
+        _require(1 <= healthy_logs["line_count"] <= 20, f"Expected 1..20 log lines, got {healthy_logs['line_count']}")
+        _require(healthy_logs["byte_count"] <= 20_000, "logs exceeded max_bytes cap")
+        _require(log_sentinel not in healthy_logs["logs"], "Log secret sentinel was NOT redacted!")
+        _require("[REDACTED]" in healthy_logs["logs"], "Expected [REDACTED] marker in pod logs")
+
+        capped_logs = provider.get_logs(healthy_ref, {"tail": 20, "max_bytes": 120})
+        _require(capped_logs["truncated"] is True, "Expected truncated=True under max_bytes=120")
+        _require(capped_logs["byte_count"] <= 120, f"Capped logs exceeded 120 bytes: {capped_logs['byte_count']}")
+        _require(log_sentinel not in capped_logs["logs"], "Log secret sentinel leaked under byte truncation!")
+        logs_byte_truncated = True
+    else:
+        try:
+            provider.get_logs(healthy_ref)
+        except ProviderOperationError as exc:
+            _require(exc.code == "unsupported_capability", f"Unexpected get_logs error code: {exc.code}")
+        else:
+            raise AssertionError("get_logs must raise unsupported_capability when KUBERNETES_LOGS_ENABLED=false")
+
+    # 7. Evidence inventory + coverage + facts honesty
+    healthy_inv = build_kubernetes_evidence_inventory(
+        resource_id=healthy_ref,
+        diagnostics=healthy_diag,
+        metrics=healthy_metrics,
+        logs=healthy_logs,
+    )
+    healthy_cov = build_evidence_coverage(
+        healthy_inv,
+        provider="kubernetes",
+        provider_capabilities=provider.capabilities(),
+    )
+    hcov = {entry["source_type"]: entry["state"] for entry in healthy_cov["sources"]}
+    _require(hcov.get("inspection") == "collected", f"healthy inspection coverage mismatch: {hcov}")
+    _require(hcov.get("docker_event") == "not_applicable", f"docker_event coverage mismatch: {hcov}")
+    if metrics_enabled:
+        expected_metric_state = "stale" if healthy_metrics.get("metrics_stale") else "collected"
+        _require(hcov.get("metric") == expected_metric_state, f"healthy metric coverage expected {expected_metric_state}, got {hcov}")
+    else:
+        _require(hcov.get("metric") == "not_supported", f"metric coverage mismatch: {hcov}")
+    if logs_enabled:
+        _require(hcov.get("log") in {"collected", "partial"}, f"log coverage mismatch: {hcov}")
+    else:
+        _require(hcov.get("log") == "not_supported", f"log coverage mismatch: {hcov}")
+
+    unhealthy_inv = build_kubernetes_evidence_inventory(
         resource_id=unhealthy_ref,
         diagnostics=unhealthy_diag,
         events=events,
         metrics=unhealthy_metrics,
     )
-    coverage = build_evidence_coverage(
-        inventory,
+    unhealthy_cov = build_evidence_coverage(
+        unhealthy_inv,
         provider="kubernetes",
         provider_capabilities=provider.capabilities(),
     )
-    cov_by_source = {entry["source_type"]: entry["state"] for entry in coverage["sources"]}
-    _require(cov_by_source.get("inspection") == "collected", f"inspection coverage mismatch: {cov_by_source}")
-    _require(cov_by_source.get("kubernetes_event") == "collected", f"kubernetes_event coverage mismatch: {cov_by_source}")
-    _require(cov_by_source.get("docker_event") == "not_applicable", f"docker_event coverage mismatch: {cov_by_source}")
-    _require(cov_by_source.get("metric") == "not_supported", f"metric coverage mismatch: {cov_by_source}")
-    _require(cov_by_source.get("log") == "not_supported", f"log coverage mismatch: {cov_by_source}")
-    facts = build_evidence_facts(inventory)
+    ucov = {entry["source_type"]: entry["state"] for entry in unhealthy_cov["sources"]}
+    _require(ucov.get("kubernetes_event") == "collected", f"kubernetes_event coverage mismatch: {ucov}")
+    facts = build_evidence_facts(unhealthy_inv)
     _require(len(facts) >= 1, "Expected typed evidence facts from live Kubernetes inventory")
 
-    # 7. Read-only contract & secret/env exclusion checks
-    try:
-        provider.get_logs(healthy_ref)
-    except ProviderOperationError as exc:
-        _require(exc.code == "unsupported_capability", f"Unexpected get_logs error code: {exc.code}")
-    else:
-        raise AssertionError("get_logs must raise unsupported_capability in Phase 9B")
-
+    # 8. Secret path allowlist + env/token exclusion checks
     try:
         provider._get_json(f"/api/v1/namespaces/{namespace}/secrets", operation="rbac_guard_check")
     except ProviderOperationError as exc:
@@ -162,8 +224,12 @@ def run_validation(
     else:
         raise AssertionError("Secret read path must be blocked by provider allowlist")
 
-    serialized = json.dumps([resources, healthy_detail, unhealthy_detail, healthy_diag, unhealthy_diag, healthy_metrics, unhealthy_metrics, events, inventory])
+    serialized = json.dumps([
+        resources, healthy_detail, unhealthy_detail, healthy_diag, unhealthy_diag,
+        healthy_metrics, unhealthy_metrics, events, healthy_logs, healthy_inv, unhealthy_inv,
+    ])
     _require(env_sentinel not in serialized, "Container env sentinel leaked into provider output")
+    _require(log_sentinel not in serialized, "Log secret sentinel leaked into provider output")
 
     token_file = os.getenv("KUBERNETES_BEARER_TOKEN_FILE", "")
     if token_file and Path(token_file).is_file():
@@ -191,10 +257,15 @@ def run_validation(
                 "health_status": healthy_meta["health_status"],
                 "ready_containers": healthy_meta["ready_containers"],
                 "total_containers": healthy_meta["total_containers"],
-                "restart_count": healthy_meta["restart_count"],
-                "requests_cpu_m": healthy_metrics["resource_requests"]["cpu_millicores"],
-                "limits_cpu_m": healthy_metrics["resource_limits"]["cpu_millicores"],
+                "metrics_source": healthy_metrics["metrics_source"],
                 "metrics_server_available": healthy_metrics["metrics_server_available"],
+                "cpu_nanocores": healthy_metrics["cpu_nanocores"],
+                "cpu_millicores": healthy_metrics["cpu_millicores"],
+                "cpu_percent": healthy_metrics["cpu_percent"],
+                "memory_usage_bytes": healthy_metrics["memory_usage_bytes"],
+                "memory_percent": healthy_metrics["memory_percent"],
+                "metrics_timestamp": healthy_metrics["metrics_timestamp"],
+                "metrics_availability": healthy_metrics["availability"],
             },
             "unhealthy": {
                 "name": unhealthy_ref,
@@ -204,22 +275,30 @@ def run_validation(
                 "uid_fallback": unhealthy_meta["uid_fallback"],
                 "phase": unhealthy_meta["phase"],
                 "health_status": unhealthy_meta["health_status"],
-                "ready_containers": unhealthy_meta["ready_containers"],
-                "total_containers": unhealthy_meta["total_containers"],
                 "restart_count": unhealthy_meta["restart_count"],
                 "waiting_reasons": waiting_reasons,
                 "metrics_server_available": unhealthy_metrics["metrics_server_available"],
             },
         },
+        "logs": {
+            "enabled": logs_enabled,
+            "line_count": healthy_logs["line_count"] if healthy_logs else None,
+            "byte_count": healthy_logs["byte_count"] if healthy_logs else None,
+            "redacted": healthy_logs["redacted"] if healthy_logs else None,
+            "sentinel_absent": logs_enabled,
+            "byte_cap_truncation_verified": logs_byte_truncated,
+        },
         "events": {
             "count": len(events),
             "reasons": sorted({evt["reason"] for evt in events}),
         },
-        "coverage": cov_by_source,
+        "coverage": {
+            "healthy": hcov,
+            "unhealthy_kubernetes_event": ucov.get("kubernetes_event"),
+        },
         "evidence_facts_count": len(facts),
         "secret_path_blocked": True,
         "env_sentinel_excluded": True,
-        "logs_unsupported": True,
     }
 
 
@@ -229,6 +308,7 @@ def main() -> int:
     parser.add_argument("--healthy-pod", default="healthy-pod")
     parser.add_argument("--unhealthy-pod", default="unhealthy-pod")
     parser.add_argument("--env-sentinel", default="PHASE9C_NONSECRET_ENV_MARKER")
+    parser.add_argument("--log-sentinel", default="phase9d-mock-log-marker")
     args = parser.parse_args()
 
     summary = run_validation(
@@ -236,6 +316,7 @@ def main() -> int:
         healthy_pod=args.healthy_pod,
         unhealthy_pod=args.unhealthy_pod,
         env_sentinel=args.env_sentinel,
+        log_sentinel=args.log_sentinel,
     )
     print(json.dumps(summary, indent=2, sort_keys=True))
     return 0

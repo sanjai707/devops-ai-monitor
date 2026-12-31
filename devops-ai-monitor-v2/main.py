@@ -1067,14 +1067,37 @@ def kubernetes_diagnostics(
 def kubernetes_metrics(
     resource_id: str = Query(..., min_length=1, max_length=320),
 ):
-    """Return honest partial Kubernetes spec/status metrics (no metrics-server usage)."""
+    """Return Kubernetes metrics (live PodMetrics only when KUBERNETES_METRICS_ENABLED=true)."""
+    metrics = _call_kubernetes(lambda: kubernetes_provider.get_metrics(resource_id))
     return {
         "provider": "kubernetes",
         "read_only": True,
-        "metrics_server_available": False,
-        "metrics": _call_kubernetes(
-            lambda: kubernetes_provider.get_metrics(resource_id)
-        ),
+        "metrics_server_available": bool(metrics.get("metrics_server_available", False)),
+        "metrics": metrics,
+    }
+
+
+@app.get("/providers/kubernetes/logs")
+def kubernetes_logs(
+    resource_id: str = Query(..., min_length=1, max_length=320),
+    tail: int = Query(default=150, ge=1, le=300),
+    max_bytes: int = Query(default=20_000, ge=1, le=20_000),
+    container: Optional[str] = Query(default=None, max_length=253),
+    since_seconds: Optional[int] = Query(default=None, ge=1, le=3600),
+    previous: bool = Query(default=False),
+):
+    """Return bounded, redacted pod logs (opt-in via KUBERNETES_LOGS_ENABLED=true)."""
+    window = {
+        "tail": tail,
+        "max_bytes": max_bytes,
+        "container": container,
+        "since_seconds": since_seconds,
+        "previous": previous,
+    }
+    return {
+        "provider": "kubernetes",
+        "read_only": True,
+        "logs": _call_kubernetes(lambda: kubernetes_provider.get_logs(resource_id, window=window)),
     }
 
 

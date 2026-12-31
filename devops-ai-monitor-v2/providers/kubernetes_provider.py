@@ -52,6 +52,12 @@ _UNHEALTHY_WAIT_REASONS = frozenset({
     "InvalidImageName",
 })
 _ALLOWED_RESOURCE_KINDS = frozenset({"pod", "deployment", "node"})
+_DEFAULT_LOG_TAIL = 150
+_MAX_LOG_TAIL = 300
+_DEFAULT_LOG_BYTES = 20_000
+_MAX_LOG_BYTES = 20_000
+_MAX_RAW_LOG_BYTES = 100_000
+_DEFAULT_METRICS_STALE_SECONDS = 120
 
 _DNS_SEG = r"[a-z0-9](?:[-a-z0-9]{0,61}[a-z0-9])?"
 _NAME_SEG = r"[a-z0-9](?:[-a-z0-9.]{0,251}[a-z0-9])?"
@@ -67,6 +73,13 @@ _ALLOWED_GET_PATH_PATTERNS = (
     re.compile(rf"^/api/v1/nodes/{_NAME_SEG}$"),
     re.compile(r"^/api/v1/events$"),
     re.compile(rf"^/api/v1/namespaces/{_DNS_SEG}/events$"),
+)
+_ALLOWED_METRICS_PATH_PATTERNS = (
+    re.compile(rf"^/apis/metrics\.k8s\.io/v1beta1/namespaces/{_DNS_SEG}/pods$"),
+    re.compile(rf"^/apis/metrics\.k8s\.io/v1beta1/namespaces/{_DNS_SEG}/pods/{_NAME_SEG}$"),
+)
+_ALLOWED_LOG_PATH_PATTERNS = (
+    re.compile(rf"^/api/v1/namespaces/{_DNS_SEG}/pods/{_NAME_SEG}/log$"),
 )
 
 _MEMORY_MULTIPLIERS = {
@@ -90,10 +103,49 @@ def _truthy(value: Optional[str]) -> bool:
     return (value or "").strip().lower() in {"1", "true", "yes", "on"}
 
 
-def _is_allowed_read_path(path: str) -> bool:
+def _is_allowed_read_path(
+    path: str,
+    *,
+    allow_metrics: bool = False,
+    allow_logs: bool = False,
+) -> bool:
     if not isinstance(path, str) or ".." in path or "?" in path or "#" in path:
         return False
-    return any(pattern.match(path) for pattern in _ALLOWED_GET_PATH_PATTERNS)
+    if any(pattern.match(path) for pattern in _ALLOWED_GET_PATH_PATTERNS):
+        return True
+    if allow_metrics and any(pattern.match(path) for pattern in _ALLOWED_METRICS_PATH_PATTERNS):
+        return True
+    if allow_logs and any(pattern.match(path) for pattern in _ALLOWED_LOG_PATH_PATTERNS):
+        return True
+    return False
+
+
+def _metrics_stale_seconds() -> int:
+    raw = os.getenv("KUBERNETES_METRICS_STALE_SECONDS", str(_DEFAULT_METRICS_STALE_SECONDS)).strip()
+    try:
+        return max(10, min(3600, int(raw)))
+    except ValueError:
+        return _DEFAULT_METRICS_STALE_SECONDS
+
+
+def _parse_cpu_nanocores(raw: Any) -> Optional[int]:
+    if raw is None or isinstance(raw, bool):
+        return None
+    match = _CPU_PATTERN.match(str(raw).strip())
+    if not match:
+        return None
+    try:
+        num = Decimal(match.group(1))
+    except InvalidOperation:
+        return None
+    unit = match.group(2) or ""
+    if unit == "n":
+        return int(num)
+    if unit == "u":
+        return int(num * Decimal(1_000))
+    if unit == "m":
+        return int(num * Decimal(1_000_000))
+    return int(num * Decimal(1_000_000_000))
 
 
 def _validate_namespace(namespace: Optional[str]) -> Optional[str]:
@@ -431,13 +483,14 @@ def build_kubernetes_evidence_inventory(
     diagnostics: Optional[dict[str, Any]] = None,
     events: Optional[list[dict[str, Any]]] = None,
     metrics: Optional[dict[str, Any]] = None,
+    logs: Optional[dict[str, Any]] = None,
     collection_timestamp: Optional[str] = None,
 ) -> list[dict[str, Any]]:
     """Convert normalised Kubernetes snapshots into evidence_inventory entries.
 
     Honestly emits `metric` as `unavailable` when live metrics-server usage is
-    not collected, while preserving any declared requests/limits/counts in the
-    payload for transparency.
+    not collected, preserves timestamp freshness when stale, and records `log`
+    truncation explicitly when bounded logs are supplied.
     """
     collected_at = collection_timestamp or datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
     inventory: list[dict[str, Any]] = []
@@ -469,21 +522,35 @@ def build_kubernetes_evidence_inventory(
 
     if isinstance(metrics, dict):
         has_live_usage = bool(metrics.get("metrics_server_available"))
+        metric_reason = None
+        if not has_live_usage:
+            limitations = metrics.get("limitations") or []
+            metric_reason = (
+                str(limitations[0])[:300]
+                if limitations
+                else "metrics-server CPU/memory usage is not collected; only declared requests/limits and status counts are available."
+            )
+        elif metrics.get("metrics_stale"):
+            age_s = metrics.get("metrics_age_seconds")
+            metric_reason = (
+                f"metrics-server sample is stale ({int(age_s)}s old)."
+                if isinstance(age_s, (int, float))
+                else "metrics-server sample is stale."
+            )
         inventory.append({
             "id": f"K8S-METRIC-{resource_id}",
             "source_type": "metric",
             "status": "collected" if has_live_usage else "unavailable",
-            "event_timestamp": metrics.get("observed_at") or collected_at,
+            "event_timestamp": metrics.get("metrics_timestamp") or metrics.get("observed_at") or collected_at,
             "collection_timestamp": collected_at,
             "payload": {
                 "provider": "kubernetes",
                 "metrics_source": metrics.get("metrics_source", "kubernetes_spec_status_only"),
                 "metrics_server_available": has_live_usage,
-                "reason": (
-                    None
-                    if has_live_usage
-                    else "metrics-server CPU/memory usage is not collected in this slice; only declared requests/limits and status counts are available."
-                ),
+                "metrics_stale": bool(metrics.get("metrics_stale", False)),
+                "reason": metric_reason,
+                "cpu_nanocores": metrics.get("cpu_nanocores"),
+                "cpu_millicores": metrics.get("cpu_millicores"),
                 "cpu_percent": metrics.get("cpu_percent"),
                 "memory_usage_bytes": metrics.get("memory_usage_bytes"),
                 "memory_percent": metrics.get("memory_percent"),
@@ -494,6 +561,33 @@ def build_kubernetes_evidence_inventory(
                 "replicas": metrics.get("replicas"),
                 "ready_replicas": metrics.get("ready_replicas"),
                 "available_replicas": metrics.get("available_replicas"),
+            },
+        })
+
+    if isinstance(logs, dict):
+        log_text = str(logs.get("logs") or "")
+        is_truncated = bool(logs.get("truncated"))
+        inventory.append({
+            "id": f"K8S-LOG-{resource_id}",
+            "source_type": "log",
+            "status": "collected" if log_text else "unavailable",
+            "event_timestamp": collected_at,
+            "collection_timestamp": collected_at,
+            "payload": {
+                "provider": "kubernetes",
+                "line": log_text,
+                "tail": logs.get("tail"),
+                "max_bytes": logs.get("max_bytes"),
+                "line_count": logs.get("line_count"),
+                "byte_count": logs.get("byte_count"),
+                "redacted": bool(logs.get("redacted", True)),
+                "truncated": is_truncated,
+                "result": {"possibly_truncated": is_truncated},
+                "reason": (
+                    "Pod log tail truncated by configured line/byte caps."
+                    if is_truncated
+                    else (None if log_text else "Pod returned no log output.")
+                ),
             },
         })
 
@@ -536,15 +630,26 @@ class KubernetesProvider(InfrastructureProvider):
     def name(self):
         return "kubernetes"
 
+    def is_metrics_enabled(self) -> bool:
+        return _truthy(os.getenv("KUBERNETES_METRICS_ENABLED", "false"))
+
+    def is_logs_enabled(self) -> bool:
+        return _truthy(os.getenv("KUBERNETES_LOGS_ENABLED", "false"))
+
     def capabilities(self):
-        # Intentionally excludes METRICS (metrics-server usage not collected),
-        # LOGS, and FOLLOWUP_EVIDENCE so evidence_coverage reports them truthfully.
-        return (
+        # METRICS and LOGS are opt-in (default OFF) so evidence_coverage only
+        # declares them when explicitly enabled and configured with read-only RBAC.
+        caps = [
             ProviderCapability.RESOURCE_INVENTORY.value,
             ProviderCapability.RESOURCE_LOOKUP.value,
             ProviderCapability.EVENTS.value,
             ProviderCapability.DIAGNOSTICS.value,
-        )
+        ]
+        if self.is_metrics_enabled():
+            caps.append(ProviderCapability.METRICS.value)
+        if self.is_logs_enabled():
+            caps.append(ProviderCapability.LOGS.value)
+        return tuple(caps)
 
     def capability_details(self) -> dict[str, str]:
         return {
@@ -552,8 +657,8 @@ class KubernetesProvider(InfrastructureProvider):
             ProviderCapability.RESOURCE_LOOKUP.value: "available",
             ProviderCapability.DIAGNOSTICS.value: "available",
             ProviderCapability.EVENTS.value: "available",
-            ProviderCapability.METRICS.value: "unavailable",
-            ProviderCapability.LOGS.value: "unavailable",
+            ProviderCapability.METRICS.value: "available" if self.is_metrics_enabled() else "unavailable",
+            ProviderCapability.LOGS.value: "available" if self.is_logs_enabled() else "unavailable",
             ProviderCapability.FOLLOWUP_EVIDENCE.value: "unavailable",
         }
 
@@ -630,9 +735,20 @@ class KubernetesProvider(InfrastructureProvider):
             )
         return api_server, token
 
-    def _get_json(self, path: str, params: Optional[dict] = None, operation: str = "read") -> dict:
+    def _raw_get(
+        self,
+        path: str,
+        *,
+        accept: str,
+        params: Optional[dict] = None,
+        operation: str = "read",
+    ):
         """Issue a strictly read-only, allowlisted HTTP GET request."""
-        if not _is_allowed_read_path(path):
+        if not _is_allowed_read_path(
+            path,
+            allow_metrics=self.is_metrics_enabled(),
+            allow_logs=self.is_logs_enabled(),
+        ):
             raise ProviderOperationError(
                 provider=self.name(),
                 operation=operation,
@@ -643,7 +759,7 @@ class KubernetesProvider(InfrastructureProvider):
         api_server, token = self._require_config()
         url = f"{api_server}{path}"
         headers = {
-            "Accept": "application/json",
+            "Accept": accept,
             "Authorization": f"Bearer {token}",
         }
         verify = _resolve_tls_verify()
@@ -690,6 +806,11 @@ class KubernetesProvider(InfrastructureProvider):
                 status_code=502,
                 retryable=response.status_code >= 500,
             )
+        return response
+
+    def _get_json(self, path: str, params: Optional[dict] = None, operation: str = "read") -> dict:
+        """Issue a strictly read-only, allowlisted HTTP GET JSON request."""
+        response = self._raw_get(path, accept="application/json", params=params, operation=operation)
         try:
             payload = response.json()
         except ValueError as exc:
@@ -710,6 +831,20 @@ class KubernetesProvider(InfrastructureProvider):
             )
         return payload
 
+    def _get_text(self, path: str, params: Optional[dict] = None, operation: str = "read") -> tuple[str, bool]:
+        """Issue a strictly read-only, allowlisted HTTP GET text request capped by bytes."""
+        response = self._raw_get(path, accept="text/plain", params=params, operation=operation)
+        raw_content = getattr(response, "content", None)
+        if isinstance(raw_content, (bytes, bytearray)):
+            raw_bytes = bytes(raw_content)
+        else:
+            raw_text = getattr(response, "text", "")
+            raw_bytes = str(raw_text or "").encode("utf-8", errors="replace")
+        raw_truncated = len(raw_bytes) > _MAX_RAW_LOG_BYTES
+        if raw_truncated:
+            raw_bytes = raw_bytes[-_MAX_RAW_LOG_BYTES:]
+        return raw_bytes.decode("utf-8", errors="replace"), raw_truncated
+
     def status(self):
         details = self.capability_details()
         if not self.is_enabled():
@@ -725,6 +860,11 @@ class KubernetesProvider(InfrastructureProvider):
         try:
             version_info = self._get_json("/version", operation="status")
             git_version = str(version_info.get("gitVersion") or "unknown")[:40]
+            metrics_note = (
+                "metrics-server enabled."
+                if self.is_metrics_enabled()
+                else "metrics-server usage not collected."
+            )
             return ProviderStatus(
                 provider=self.name(),
                 state=ProviderState.HEALTHY,
@@ -732,7 +872,7 @@ class KubernetesProvider(InfrastructureProvider):
                 connected=True,
                 capabilities=self.capabilities(),
                 capability_details=details,
-                message=f"Connected to Kubernetes API ({git_version}). metrics-server usage not collected.",
+                message=f"Connected to Kubernetes API ({git_version}). {metrics_note}",
             ).to_dict()
         except ProviderOperationError as exc:
             state_map = {
@@ -1177,12 +1317,54 @@ class KubernetesProvider(InfrastructureProvider):
             })
         return snapshot
 
-    def get_metrics(self, resource_id: str, window=None):
-        """Return honestly available declared/status quantities only.
+    def _parse_pod_metrics_item(self, item: dict[str, Any]) -> dict[str, Any]:
+        containers_out = []
+        total_cpu_nc = 0
+        total_mem_bytes = 0
+        has_cpu = False
+        has_mem = False
+        for entry in item.get("containers") or []:
+            if not isinstance(entry, dict):
+                continue
+            usage = entry.get("usage") if isinstance(entry.get("usage"), dict) else {}
+            cpu_nc = _parse_cpu_nanocores(usage.get("cpu"))
+            mem_b = _parse_memory_bytes(usage.get("memory"))
+            if cpu_nc is not None:
+                total_cpu_nc += cpu_nc
+                has_cpu = True
+            if mem_b is not None:
+                total_mem_bytes += mem_b
+                has_mem = True
+            containers_out.append({
+                "name": str(entry.get("name") or ""),
+                "cpu_nanocores": cpu_nc,
+                "cpu_millicores": round(cpu_nc / 1_000_000, 3) if cpu_nc is not None else None,
+                "memory_usage_bytes": mem_b,
+            })
+        timestamp = item.get("timestamp")
+        ts_dt = _parse_timestamp(timestamp)
+        age_seconds = None
+        stale = False
+        if ts_dt is not None:
+            age_seconds = max(0.0, round((datetime.now(timezone.utc) - ts_dt).total_seconds(), 1))
+            stale = age_seconds > _metrics_stale_seconds()
+        return {
+            "timestamp": timestamp,
+            "window": item.get("window"),
+            "age_seconds": age_seconds,
+            "stale": stale,
+            "cpu_nanocores": total_cpu_nc if has_cpu else None,
+            "cpu_millicores": round(total_cpu_nc / 1_000_000, 3) if has_cpu else None,
+            "memory_usage_bytes": total_mem_bytes if has_mem else None,
+            "containers": containers_out,
+        }
 
-        Never fabricates live CPU/memory usage. `metrics-server` usage is not
-        collected in this slice, so `cpu_percent`, `memory_usage_bytes`, and
-        `memory_percent` are always `None` and `availability` is `"partial"`.
+    def get_metrics(self, resource_id: str, window=None):
+        """Return declared/status quantities plus live PodMetrics when enabled.
+
+        Never fabricates CPU/memory usage. When `KUBERNETES_METRICS_ENABLED` is
+        false or `metrics-server` is absent/forbidden/unreachable, usage fields
+        remain `None` and `metrics_server_available` is `False`.
         """
         normalized = self._fetch_normalized(resource_id, operation="get_metrics")
         rec = normalized["record"]
@@ -1197,15 +1379,19 @@ class KubernetesProvider(InfrastructureProvider):
             "cluster_id": stable.cluster_id,
             "metrics_source": "kubernetes_spec_status_only",
             "metrics_server_available": False,
+            "metrics_stale": False,
+            "metrics_timestamp": None,
+            "metrics_window": None,
+            "metrics_age_seconds": None,
             "availability": "partial",
+            "cpu_nanocores": None,
+            "cpu_millicores": None,
             "cpu_percent": None,
             "memory_usage_bytes": None,
             "memory_percent": None,
             "observed_at": normalized["observed_at"],
             "resource_identity": stable.to_dict(),
-            "limitations": [
-                "metrics-server CPU/memory usage is not collected in this slice; only declared requests/limits and status counts are returned.",
-            ],
+            "limitations": [],
         }
         if kind == "pod":
             snapshot.update({
@@ -1216,6 +1402,49 @@ class KubernetesProvider(InfrastructureProvider):
                 "ready_containers": rec["ready_containers"],
                 "total_containers": rec["total_containers"],
             })
+            if not self.is_metrics_enabled():
+                snapshot["limitations"].append(
+                    "metrics-server collection is disabled (set KUBERNETES_METRICS_ENABLED=true with read-only metrics.k8s.io RBAC)."
+                )
+            else:
+                ns = rec["namespace"]
+                pod_name = rec["name"]
+                metrics_path = (
+                    f"/apis/metrics.k8s.io/v1beta1/namespaces/{quote(ns, safe='')}/pods/{quote(pod_name, safe='')}"
+                )
+                try:
+                    raw_pm = self._get_json(metrics_path, operation="get_pod_metrics")
+                    parsed = self._parse_pod_metrics_item(raw_pm)
+                    snapshot["metrics_source"] = "kubernetes_metrics_server"
+                    snapshot["metrics_server_available"] = True
+                    snapshot["metrics_timestamp"] = parsed["timestamp"]
+                    snapshot["metrics_window"] = parsed["window"]
+                    snapshot["metrics_age_seconds"] = parsed["age_seconds"]
+                    snapshot["metrics_stale"] = parsed["stale"]
+                    snapshot["cpu_nanocores"] = parsed["cpu_nanocores"]
+                    snapshot["cpu_millicores"] = parsed["cpu_millicores"]
+                    snapshot["memory_usage_bytes"] = parsed["memory_usage_bytes"]
+                    snapshot["container_usage"] = parsed["containers"]
+                    if parsed["timestamp"]:
+                        snapshot["observed_at"] = parsed["timestamp"]
+                    lim_cpu = rec["resource_limits"]["cpu_millicores"]
+                    lim_mem = rec["resource_limits"]["memory_bytes"]
+                    if parsed["cpu_millicores"] is not None and lim_cpu and lim_cpu > 0:
+                        snapshot["cpu_percent"] = round((parsed["cpu_millicores"] / lim_cpu) * 100.0, 2)
+                    if parsed["memory_usage_bytes"] is not None and lim_mem and lim_mem > 0:
+                        snapshot["memory_percent"] = round((parsed["memory_usage_bytes"] / lim_mem) * 100.0, 2)
+                    if parsed["stale"]:
+                        snapshot["availability"] = "stale"
+                        snapshot["limitations"].append(
+                            f"metrics-server sample is stale ({int(parsed['age_seconds'] or 0)}s old)."
+                        )
+                    else:
+                        snapshot["availability"] = "collected"
+                except ProviderOperationError as exc:
+                    snapshot["metrics_server_error"] = exc.code
+                    snapshot["limitations"].append(
+                        f"metrics-server usage unavailable ({exc.code}); returning declared requests/limits and status counts only."
+                    )
         elif kind == "deployment":
             snapshot.update({
                 "replicas": rec["replicas"],
@@ -1223,10 +1452,94 @@ class KubernetesProvider(InfrastructureProvider):
                 "available_replicas": rec["available_replicas"],
                 "updated_replicas": rec["updated_replicas"],
             })
+            snapshot["limitations"].append(
+                "Deployment-level aggregated PodMetrics usage is not collected; only replica counts are returned."
+            )
         else:
             snapshot.update({
                 "memory_limit_bytes": rec["allocatable"]["memory_bytes"],
                 "allocatable": rec["allocatable"],
                 "capacity": rec["capacity"],
             })
+            snapshot["limitations"].append(
+                "Cluster-scoped node metrics (metrics.k8s.io/nodes) are not collected in this namespace-scoped slice."
+            )
         return snapshot
+
+    def get_logs(self, resource_id: str, window=None):
+        """Fetch bounded, timestamped, secret-redacted pod logs (opt-in default OFF).
+
+        Requires ``KUBERNETES_LOGS_ENABLED=true`` and namespace-scoped
+        ``pods/log`` ``get`` RBAC permission.
+        """
+        if not self.is_logs_enabled():
+            self._raise_unsupported("get_logs")
+        kind, ns, pod_name = _parse_resource_ref(resource_id, self._default_namespace())
+        if kind != "pod":
+            raise ProviderOperationError(
+                provider=self.name(),
+                operation="get_logs",
+                code="unsupported_resource_kind",
+                message="Kubernetes logs are only supported for pods.",
+                status_code=400,
+            )
+
+        tail = _DEFAULT_LOG_TAIL
+        max_bytes = _DEFAULT_LOG_BYTES
+        container = None
+        since_seconds = None
+        previous = False
+        if isinstance(window, dict):
+            if isinstance(window.get("tail"), int) and not isinstance(window.get("tail"), bool):
+                tail = max(1, min(_MAX_LOG_TAIL, window["tail"]))
+            if isinstance(window.get("max_bytes"), int) and not isinstance(window.get("max_bytes"), bool):
+                max_bytes = max(1, min(_MAX_LOG_BYTES, window["max_bytes"]))
+            if isinstance(window.get("since_seconds"), int) and not isinstance(window.get("since_seconds"), bool):
+                since_seconds = max(1, min(3600, window["since_seconds"]))
+            if isinstance(window.get("previous"), bool):
+                previous = window["previous"]
+            raw_container = window.get("container")
+            if isinstance(raw_container, str) and raw_container.strip():
+                container = _validate_name(raw_container, "container")
+
+        params: dict[str, Any] = {
+            "tailLines": tail,
+            "timestamps": "true",
+            "previous": "true" if previous else "false",
+        }
+        if container:
+            params["container"] = container
+        if since_seconds is not None:
+            params["sinceSeconds"] = since_seconds
+
+        resolved_ns = ns or "default"
+        path = f"/api/v1/namespaces/{quote(resolved_ns, safe='')}/pods/{quote(pod_name, safe='')}/log"
+        raw_text, raw_truncated = self._get_text(path, params=params, operation="get_logs")
+
+        redacted = redact_log_secrets(raw_text)
+        lines = redacted.splitlines()
+        line_truncated = len(lines) > tail
+        limited_text = "\n".join(lines[-tail:])
+        encoded = limited_text.encode("utf-8", errors="replace")
+        byte_truncated = len(encoded) > max_bytes
+        bounded = (
+            encoded[-max_bytes:].decode("utf-8", errors="replace")
+            if byte_truncated
+            else limited_text
+        )
+        return {
+            "provider": self.name(),
+            "kind": "pod",
+            "name": f"{resolved_ns}/{pod_name}",
+            "namespace": resolved_ns,
+            "pod": pod_name,
+            "container": container,
+            "tail": tail,
+            "max_bytes": max_bytes,
+            "logs": bounded,
+            "line_count": len(bounded.splitlines()) if bounded else 0,
+            "byte_count": len(bounded.encode("utf-8", errors="replace")),
+            "redacted": True,
+            "truncated": raw_truncated or line_truncated or byte_truncated,
+            "previous": previous,
+        }

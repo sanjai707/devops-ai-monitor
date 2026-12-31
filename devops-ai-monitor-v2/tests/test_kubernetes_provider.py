@@ -30,9 +30,11 @@ from providers.kubernetes_provider import (
 
 
 class FakeHTTPResponse:
-    def __init__(self, status_code=200, payload=None):
+    def __init__(self, status_code=200, payload=None, text=None, content=None):
         self.status_code = status_code
         self._payload = payload if payload is not None else {}
+        self.text = text if text is not None else ""
+        self.content = content if content is not None else self.text.encode("utf-8")
 
     def json(self):
         return self._payload
@@ -627,10 +629,181 @@ class KubernetesProviderTests(unittest.TestCase):
                         ):
                             resp = client.get(route, headers=hdr)
                             self.assertEqual(resp.status_code, 503, route)
+                        self.assertEqual(
+                            client.get("/providers/kubernetes/logs?resource_id=apps/api-0", headers=hdr).status_code,
+                            501,
+                        )
             finally:
                 sys.modules.pop("main", None)
                 if previous_main is not None:
                     sys.modules["main"] = previous_main
+
+    def test_pod_metrics_fresh_stale_and_error_fallbacks(self):
+        from datetime import datetime, timedelta, timezone
+
+        now_iso = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+        stale_iso = (datetime.now(timezone.utc) - timedelta(seconds=600)).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+        def _pm_responses(ts_iso, pm_status=200):
+            resps = _sample_responses()
+            resps["/apis/metrics.k8s.io/v1beta1/namespaces/apps/pods/api-0"] = FakeHTTPResponse(
+                pm_status,
+                {
+                    "kind": "PodMetrics",
+                    "timestamp": ts_iso,
+                    "window": "15s",
+                    "containers": [
+                        {"name": "api", "usage": {"cpu": "250000000n", "memory": "128Mi"}}
+                    ],
+                },
+            )
+            return resps
+
+        env = _k8s_env(KUBERNETES_METRICS_ENABLED="true", KUBERNETES_METRICS_STALE_SECONDS="120")
+
+        # Fresh PodMetrics
+        fresh_provider = KubernetesProvider(
+            http_client_factory=lambda **kw: FakeHTTPClient(responses=_pm_responses(now_iso))
+        )
+        with patch.dict(os.environ, env, clear=False):
+            self.assertIn(ProviderCapability.METRICS.value, fresh_provider.capabilities())
+            m = fresh_provider.get_metrics("apps/api-0")
+            self.assertTrue(m["metrics_server_available"])
+            self.assertFalse(m["metrics_stale"])
+            self.assertEqual(m["availability"], "collected")
+            self.assertEqual(m["metrics_source"], "kubernetes_metrics_server")
+            self.assertEqual(m["cpu_nanocores"], 250_000_000)
+            self.assertEqual(m["cpu_millicores"], 250.0)
+            self.assertEqual(m["cpu_percent"], 25.0)
+            self.assertEqual(m["memory_usage_bytes"], 128 * 1024 ** 2)
+            self.assertEqual(m["memory_percent"], 25.0)
+            inv = build_kubernetes_evidence_inventory(
+                resource_id="apps/api-0",
+                metrics=m,
+                collection_timestamp=now_iso,
+            )
+            cov = build_evidence_coverage(
+                inv,
+                reference_time=now_iso,
+                provider="kubernetes",
+                provider_capabilities=fresh_provider.capabilities(),
+            )
+            by_src = {s["source_type"]: s for s in cov["sources"]}
+            self.assertEqual(by_src["metric"]["state"], "collected")
+
+        # Stale PodMetrics
+        stale_provider = KubernetesProvider(
+            http_client_factory=lambda **kw: FakeHTTPClient(responses=_pm_responses(stale_iso))
+        )
+        with patch.dict(os.environ, env, clear=False):
+            sm = stale_provider.get_metrics("apps/api-0")
+            self.assertTrue(sm["metrics_server_available"])
+            self.assertTrue(sm["metrics_stale"])
+            self.assertEqual(sm["availability"], "stale")
+            inv_stale = build_kubernetes_evidence_inventory(
+                resource_id="apps/api-0",
+                metrics=sm,
+                collection_timestamp=now_iso,
+            )
+            cov_stale = build_evidence_coverage(
+                inv_stale,
+                reference_time=now_iso,
+                provider="kubernetes",
+                provider_capabilities=stale_provider.capabilities(),
+            )
+            by_src = {s["source_type"]: s for s in cov_stale["sources"]}
+            self.assertEqual(by_src["metric"]["state"], "stale")
+
+        # Forbidden / absent metrics-server falls back honestly without fabricated usage
+        for err_status, expected_code in ((403, "unauthorized"), (404, "not_found")):
+            err_provider = KubernetesProvider(
+                http_client_factory=lambda st=err_status, **kw: FakeHTTPClient(responses=_pm_responses(now_iso, pm_status=st))
+            )
+            with patch.dict(os.environ, env, clear=False):
+                em = err_provider.get_metrics("apps/api-0")
+                self.assertFalse(em["metrics_server_available"])
+                self.assertEqual(em["metrics_server_error"], expected_code)
+                self.assertEqual(em["availability"], "partial")
+                self.assertIsNone(em["cpu_percent"])
+                self.assertIsNone(em["memory_usage_bytes"])
+                self.assertIsNone(em["memory_percent"])
+                inv_err = build_kubernetes_evidence_inventory(
+                    resource_id="apps/api-0",
+                    metrics=em,
+                    collection_timestamp=now_iso,
+                )
+                cov_err = build_evidence_coverage(
+                    inv_err,
+                    reference_time=now_iso,
+                    provider="kubernetes",
+                    provider_capabilities=err_provider.capabilities(),
+                )
+                by_src = {s["source_type"]: s for s in cov_err["sources"]}
+                self.assertEqual(by_src["metric"]["state"], "unavailable")
+
+    def test_pod_logs_opt_in_bounded_redacted_and_allowlist_gated(self):
+        long_lines = "\n".join(
+            f"2026-12-31T06:00:{i:02d}Z line={i} Authorization: Bearer mock-phase9d-log-marker"
+            for i in range(1, 15)
+        )
+        resps = _sample_responses()
+        resps["/api/v1/namespaces/apps/pods/api-0/log"] = FakeHTTPResponse(200, text=long_lines)
+        calls = []
+        provider = KubernetesProvider(
+            http_client_factory=lambda **kw: FakeHTTPClient(responses=resps, calls=calls)
+        )
+
+        # Disabled by default: raises unsupported and path blocked
+        with patch.dict(os.environ, _k8s_env(KUBERNETES_LOGS_ENABLED="false"), clear=False):
+            self.assertNotIn(ProviderCapability.LOGS.value, provider.capabilities())
+            with self.assertRaises(ProviderOperationError) as err:
+                provider.get_logs("apps/api-0")
+            self.assertEqual(err.exception.code, "unsupported_capability")
+            with self.assertRaises(ProviderOperationError) as path_err:
+                provider._get_text("/api/v1/namespaces/apps/pods/api-0/log", operation="log_blocked")
+            self.assertEqual(path_err.exception.code, "forbidden_read_path")
+
+        # Opt-in enabled: redacts secrets, enforces tail and byte caps, flags truncation
+        with patch.dict(os.environ, _k8s_env(KUBERNETES_LOGS_ENABLED="true"), clear=False):
+            self.assertIn(ProviderCapability.LOGS.value, provider.capabilities())
+            logs_tail = provider.get_logs("apps/api-0", {"tail": 5, "max_bytes": 20_000})
+            self.assertTrue(logs_tail["redacted"])
+            self.assertTrue(logs_tail["truncated"])
+            self.assertEqual(logs_tail["line_count"], 5)
+            self.assertNotIn("mock-phase9d-log-marker", logs_tail["logs"])
+            self.assertIn("[REDACTED]", logs_tail["logs"])
+
+            logs_bytes = provider.get_logs("apps/api-0", {"tail": 50, "max_bytes": 100})
+            self.assertTrue(logs_bytes["truncated"])
+            self.assertLessEqual(logs_bytes["byte_count"], 100)
+            self.assertNotIn("mock-phase9d-log-marker", logs_bytes["logs"])
+
+            # Non-pod rejected
+            with self.assertRaises(ProviderOperationError) as kind_err:
+                provider.get_logs("deployment:apps/api")
+            self.assertEqual(kind_err.exception.status_code, 400)
+
+            # Secrets remain blocked even when logs & metrics are enabled
+            with patch.dict(os.environ, {"KUBERNETES_METRICS_ENABLED": "true"}, clear=False):
+                with self.assertRaises(ProviderOperationError) as sec_err:
+                    provider._get_json("/api/v1/namespaces/apps/secrets", operation="sec_blocked")
+                self.assertEqual(sec_err.exception.code, "forbidden_read_path")
+
+            inv = build_kubernetes_evidence_inventory(
+                resource_id="apps/api-0",
+                logs=logs_tail,
+                collection_timestamp="2026-12-31T06:00:20Z",
+            )
+            cov = build_evidence_coverage(
+                inv,
+                reference_time="2026-12-31T06:00:20Z",
+                provider="kubernetes",
+                provider_capabilities=provider.capabilities(),
+            )
+            by_src = {s["source_type"]: s for s in cov["sources"]}
+            self.assertEqual(by_src["log"]["state"], "partial")
+
+        self.assertTrue(all(call["method"] == "GET" for call in calls))
 
 
 if __name__ == "__main__":
