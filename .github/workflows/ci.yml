@@ -50,12 +50,17 @@ jobs:
       - name: Generate deterministic validator evaluation
         run: python scripts/evaluate_validator.py --output reports/deterministic-evaluation.json
 
+      - name: Run labelled evaluation CI gate
+        run: python scripts/evaluate_labelled.py --output reports/labelled-evaluation.json
+
       - name: Upload deterministic validator report
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: deterministic-validator-evaluation
-          path: devops-ai-monitor-v2/reports/deterministic-evaluation.json
+          path: |
+            devops-ai-monitor-v2/reports/deterministic-evaluation.json
+            devops-ai-monitor-v2/reports/labelled-evaluation.json
           if-no-files-found: warn
           retention-days: 7
 

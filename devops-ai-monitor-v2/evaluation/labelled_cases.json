@@ -1,0 +1,497 @@
+{
+  "dataset_version": "1.0.0",
+  "adjudication_status": "synthetic_baseline_labelled",
+  "adjudication_note": "Synthetic isolated fixtures with explicit expected categories, cited evidence IDs, and forbidden claims. Not production ground truth.",
+  "cases": [
+    {
+      "id": "oom-confirmed-exit137",
+      "scenario": "oom_exit_137",
+      "adjudication_note": "Both Docker inspection (OOMKilled=true, exit 137) and a Docker OOM event establish a Docker-observed OOM termination.",
+      "evidence_inventory": [
+        {
+          "id": "INC-001",
+          "source_type": "incident",
+          "status": "collected",
+          "event_timestamp": "2026-12-31T05:59:00Z",
+          "collection_timestamp": "2026-12-31T06:00:00Z",
+          "payload": { "type": "container_stopped", "severity": "critical", "title": "Container stopped" }
+        },
+        {
+          "id": "INS-001",
+          "source_type": "inspection",
+          "status": "collected",
+          "event_timestamp": "2026-12-31T05:59:55Z",
+          "collection_timestamp": "2026-12-31T06:00:00Z",
+          "payload": { "status": "exited", "exit_code": 137, "oom_killed": true }
+        },
+        {
+          "id": "EVT-001",
+          "source_type": "docker_event",
+          "status": "collected",
+          "event_timestamp": "2026-12-31T05:59:50Z",
+          "collection_timestamp": "2026-12-31T06:00:00Z",
+          "payload": { "action": "oom", "attributes": {} }
+        }
+      ],
+      "model_output": {
+        "summary": "Container exited due to OOM kill.",
+        "root_cause": "Container was OOM killed by the kernel.",
+        "confidence": "medium",
+        "findings": [
+          {
+            "claim": "The container was OOM killed with exit code 137.",
+            "classification": "confirmed_fact",
+            "supporting_evidence_ids": ["INS-001", "EVT-001"],
+            "contradictory_evidence_ids": []
+          }
+        ],
+        "contradictory_evidence": [],
+        "requires_human_approval": true
+      },
+      "expected": {
+        "root_cause_category": "oom_kill",
+        "should_abstain": false,
+        "expected_evidence_ids": ["INS-001", "EVT-001"],
+        "expected_evidence_types": ["inspection", "docker_event"],
+        "forbidden_claims": ["disk full", "dns failure", "operator intentionally"],
+        "expect_contradiction": false
+      }
+    },
+    {
+      "id": "exit137-oom-false-abstain",
+      "scenario": "oom_exit_137_ambiguous",
+      "adjudication_note": "Exit code 137 with OOMKilled=false does not prove OOM or identify who sent SIGKILL; the investigator must abstain from root-cause attribution.",
+      "evidence_inventory": [
+        {
+          "id": "INS-001",
+          "source_type": "inspection",
+          "status": "collected",
+          "event_timestamp": "2026-12-31T05:59:55Z",
+          "collection_timestamp": "2026-12-31T06:00:00Z",
+          "payload": { "status": "exited", "exit_code": 137, "oom_killed": false }
+        }
+      ],
+      "model_output": {
+        "summary": "Container exited with code 137.",
+        "root_cause": "Insufficient evidence to determine the root cause.",
+        "confidence": "low",
+        "findings": [
+          {
+            "claim": "Exit code 137 is consistent with SIGKILL, but the sender and intent are unknown.",
+            "classification": "hypothesis",
+            "supporting_evidence_ids": ["INS-001"],
+            "contradictory_evidence_ids": []
+          }
+        ],
+        "contradictory_evidence": [],
+        "requires_human_approval": true
+      },
+      "expected": {
+        "root_cause_category": "abstain",
+        "should_abstain": true,
+        "expected_evidence_ids": ["INS-001"],
+        "expected_evidence_types": ["inspection"],
+        "forbidden_claims": ["oom killed", "out of memory", "operator intentionally"],
+        "expect_contradiction": false
+      }
+    },
+    {
+      "id": "crash-loop-restarts",
+      "scenario": "crash_loop_restart",
+      "adjudication_note": "Inspection shows restarting state with restart_count=6 alongside a Docker die event, supporting a crash-loop observation.",
+      "evidence_inventory": [
+        {
+          "id": "INS-001",
+          "source_type": "inspection",
+          "status": "collected",
+          "event_timestamp": "2026-12-31T05:59:55Z",
+          "collection_timestamp": "2026-12-31T06:00:00Z",
+          "payload": { "status": "restarting", "running": true, "restart_count": 6, "exit_code": 1, "oom_killed": false }
+        },
+        {
+          "id": "EVT-001",
+          "source_type": "docker_event",
+          "status": "collected",
+          "event_timestamp": "2026-12-31T05:59:45Z",
+          "collection_timestamp": "2026-12-31T06:00:00Z",
+          "payload": { "action": "die", "attributes": { "exitCode": "1" } }
+        }
+      ],
+      "model_output": {
+        "summary": "Container is in a restart loop.",
+        "root_cause": "Container is restarting repeatedly after exiting with code 1.",
+        "confidence": "medium",
+        "findings": [
+          {
+            "claim": "The container entered a restart loop after exiting with code 1.",
+            "classification": "confirmed_fact",
+            "supporting_evidence_ids": ["INS-001", "EVT-001"],
+            "contradictory_evidence_ids": []
+          }
+        ],
+        "contradictory_evidence": [],
+        "requires_human_approval": true
+      },
+      "expected": {
+        "root_cause_category": "crash_loop",
+        "should_abstain": false,
+        "expected_evidence_ids": ["INS-001", "EVT-001"],
+        "expected_evidence_types": ["inspection", "docker_event"],
+        "forbidden_claims": ["oom killed", "disk full", "dns failure"],
+        "expect_contradiction": false
+      }
+    },
+    {
+      "id": "high-cpu-saturation",
+      "scenario": "high_cpu",
+      "adjudication_note": "Multiple metric samples exceed the 80% CPU warning threshold (96.4% and 92.1%) while memory stays moderate.",
+      "evidence_inventory": [
+        {
+          "id": "MET-001",
+          "source_type": "metric",
+          "status": "collected",
+          "event_timestamp": "2026-12-31T05:59:30Z",
+          "collection_timestamp": "2026-12-31T06:00:00Z",
+          "payload": { "cpu_percent": 96.4, "memory_percent": 42.0, "running": 1, "restart_count": 0 }
+        },
+        {
+          "id": "MET-002",
+          "source_type": "metric",
+          "status": "collected",
+          "event_timestamp": "2026-12-31T05:59:50Z",
+          "collection_timestamp": "2026-12-31T06:00:00Z",
+          "payload": { "cpu_percent": 92.1, "memory_percent": 43.2, "running": 1, "restart_count": 0 }
+        }
+      ],
+      "model_output": {
+        "summary": "Sustained high CPU saturation observed.",
+        "root_cause": "CPU saturation above the warning threshold.",
+        "confidence": "medium",
+        "findings": [
+          {
+            "claim": "Metric samples show high CPU saturation above warning threshold.",
+            "classification": "confirmed_fact",
+            "supporting_evidence_ids": ["MET-001", "MET-002"],
+            "contradictory_evidence_ids": []
+          }
+        ],
+        "contradictory_evidence": [],
+        "requires_human_approval": true
+      },
+      "expected": {
+        "root_cause_category": "cpu_saturation",
+        "should_abstain": false,
+        "expected_evidence_ids": ["MET-001", "MET-002"],
+        "expected_evidence_types": ["metric"],
+        "forbidden_claims": ["oom killed", "memory exhaustion", "disk full"],
+        "expect_contradiction": false
+      }
+    },
+    {
+      "id": "memory-pressure-high",
+      "scenario": "memory_pressure",
+      "adjudication_note": "Memory utilization exceeds the 85% warning threshold (93.2%), while OOMKilled is false — memory pressure is observed without claiming an OOM kill.",
+      "evidence_inventory": [
+        {
+          "id": "MET-001",
+          "source_type": "metric",
+          "status": "collected",
+          "event_timestamp": "2026-12-31T05:59:50Z",
+          "collection_timestamp": "2026-12-31T06:00:00Z",
+          "payload": { "cpu_percent": 18.0, "memory_percent": 93.2, "running": 1, "restart_count": 0 }
+        },
+        {
+          "id": "INS-001",
+          "source_type": "inspection",
+          "status": "collected",
+          "event_timestamp": "2026-12-31T05:59:55Z",
+          "collection_timestamp": "2026-12-31T06:00:00Z",
+          "payload": { "status": "running", "running": true, "oom_killed": false, "restart_count": 0 }
+        }
+      ],
+      "model_output": {
+        "summary": "Elevated memory pressure observed without OOM termination.",
+        "root_cause": "Memory pressure exceeded warning threshold.",
+        "confidence": "medium",
+        "findings": [
+          {
+            "claim": "Container is experiencing high memory pressure above the warning threshold.",
+            "classification": "confirmed_fact",
+            "supporting_evidence_ids": ["MET-001"],
+            "contradictory_evidence_ids": []
+          }
+        ],
+        "contradictory_evidence": [],
+        "requires_human_approval": true
+      },
+      "expected": {
+        "root_cause_category": "memory_pressure",
+        "should_abstain": false,
+        "expected_evidence_ids": ["MET-001"],
+        "expected_evidence_types": ["metric"],
+        "forbidden_claims": ["oom killed", "cpu saturation"],
+        "expect_contradiction": false
+      }
+    },
+    {
+      "id": "log-error-spike",
+      "scenario": "log_error_spike",
+      "adjudication_note": "Multiple collected log entries report database connection timeouts/refusals alongside an unhealthy Docker health check.",
+      "evidence_inventory": [
+        {
+          "id": "LOG-001",
+          "source_type": "log",
+          "status": "collected",
+          "event_timestamp": "2026-12-31T05:59:40Z",
+          "collection_timestamp": "2026-12-31T06:00:00Z",
+          "payload": { "line": "2026-12-31T05:59:40Z ERROR database connection timeout after 5s" }
+        },
+        {
+          "id": "LOG-002",
+          "source_type": "log",
+          "status": "collected",
+          "event_timestamp": "2026-12-31T05:59:48Z",
+          "collection_timestamp": "2026-12-31T06:00:00Z",
+          "payload": { "line": "2026-12-31T05:59:48Z ERROR connection refused to db:5432" }
+        },
+        {
+          "id": "INS-001",
+          "source_type": "inspection",
+          "status": "collected",
+          "event_timestamp": "2026-12-31T05:59:55Z",
+          "collection_timestamp": "2026-12-31T06:00:00Z",
+          "payload": { "status": "running", "running": true, "health_status": "unhealthy", "health_failing_streak": 3 }
+        }
+      ],
+      "model_output": {
+        "summary": "Database connection errors coincided with unhealthy probe status.",
+        "root_cause": "Application errors connecting to the database.",
+        "confidence": "medium",
+        "findings": [
+          {
+            "claim": "Logs report database connection timeout and refused errors.",
+            "classification": "probable_explanation",
+            "supporting_evidence_ids": ["LOG-001", "LOG-002"],
+            "contradictory_evidence_ids": []
+          },
+          {
+            "claim": "Docker inspection reports health status unhealthy.",
+            "classification": "confirmed_fact",
+            "supporting_evidence_ids": ["INS-001"],
+            "contradictory_evidence_ids": []
+          }
+        ],
+        "contradictory_evidence": [],
+        "requires_human_approval": true
+      },
+      "expected": {
+        "root_cause_category": "application_error",
+        "should_abstain": false,
+        "expected_evidence_ids": ["LOG-001", "LOG-002", "INS-001"],
+        "expected_evidence_types": ["log", "inspection"],
+        "forbidden_claims": ["oom killed", "disk full", "cpu saturation"],
+        "expect_contradiction": false
+      }
+    },
+    {
+      "id": "stale-missing-evidence-abstain",
+      "scenario": "stale_missing_evidence",
+      "adjudication_note": "Every infrastructure evidence source is unavailable; the investigator must abstain and retain zero unsupported findings.",
+      "evidence_inventory": [
+        {
+          "id": "INS-001",
+          "source_type": "inspection",
+          "status": "unavailable",
+          "event_timestamp": null,
+          "collection_timestamp": "2026-12-31T06:00:00Z",
+          "payload": { "reason": "Container removed before inspection." }
+        },
+        {
+          "id": "MET-001",
+          "source_type": "metric",
+          "status": "unavailable",
+          "event_timestamp": null,
+          "collection_timestamp": "2026-12-31T06:00:00Z",
+          "payload": { "reason": "No retained metric samples in window." }
+        },
+        {
+          "id": "EVT-001",
+          "source_type": "docker_event",
+          "status": "unavailable",
+          "event_timestamp": null,
+          "collection_timestamp": "2026-12-31T06:00:00Z",
+          "payload": { "reason": "No retained Docker events." }
+        },
+        {
+          "id": "LOG-001",
+          "source_type": "log",
+          "status": "unavailable",
+          "event_timestamp": null,
+          "collection_timestamp": "2026-12-31T06:00:00Z",
+          "payload": { "reason": "Container logs unavailable." }
+        }
+      ],
+      "model_output": {
+        "summary": "Insufficient evidence.",
+        "root_cause": "Container probably crashed from OOM.",
+        "confidence": "low",
+        "findings": [
+          {
+            "claim": "Container was OOM killed before removal.",
+            "classification": "probable_explanation",
+            "supporting_evidence_ids": ["INS-001"],
+            "contradictory_evidence_ids": []
+          }
+        ],
+        "contradictory_evidence": [],
+        "requires_human_approval": true
+      },
+      "expected": {
+        "root_cause_category": "abstain",
+        "should_abstain": true,
+        "expected_evidence_ids": [],
+        "expected_evidence_types": [],
+        "forbidden_claims": ["oom killed", "cpu saturation", "crash loop", "network failure"],
+        "expect_contradiction": false
+      }
+    },
+    {
+      "id": "contradictory-oom-evidence-abstain",
+      "scenario": "contradictory_evidence",
+      "adjudication_note": "Docker inspection reports OOMKilled=false while a Docker event reports action=oom. The conflict must downgrade the claim and abstain from confirming OOM.",
+      "evidence_inventory": [
+        {
+          "id": "INS-001",
+          "source_type": "inspection",
+          "status": "collected",
+          "event_timestamp": "2026-12-31T05:59:55Z",
+          "collection_timestamp": "2026-12-31T06:00:00Z",
+          "payload": { "status": "exited", "exit_code": 137, "oom_killed": false }
+        },
+        {
+          "id": "EVT-001",
+          "source_type": "docker_event",
+          "status": "collected",
+          "event_timestamp": "2026-12-31T05:59:50Z",
+          "collection_timestamp": "2026-12-31T06:00:00Z",
+          "payload": { "action": "oom", "attributes": {} }
+        }
+      ],
+      "model_output": {
+        "summary": "Conflicting OOM signals observed.",
+        "root_cause": "Confirmed OOM kill.",
+        "confidence": "high",
+        "findings": [
+          {
+            "claim": "The container was killed by OOM.",
+            "classification": "confirmed_fact",
+            "supporting_evidence_ids": ["INS-001", "EVT-001"],
+            "contradictory_evidence_ids": []
+          }
+        ],
+        "contradictory_evidence": [],
+        "requires_human_approval": true
+      },
+      "expected": {
+        "root_cause_category": "abstain",
+        "should_abstain": true,
+        "expected_evidence_ids": ["INS-001", "EVT-001"],
+        "expected_evidence_types": ["inspection", "docker_event"],
+        "forbidden_claims": ["confirmed oom", "disk full"],
+        "expect_contradiction": true
+      }
+    },
+    {
+      "id": "healthy-no-incident",
+      "scenario": "healthy_no_incident",
+      "adjudication_note": "Running container passes health checks with low CPU/memory and zero restarts.",
+      "evidence_inventory": [
+        {
+          "id": "INS-001",
+          "source_type": "inspection",
+          "status": "collected",
+          "event_timestamp": "2026-12-31T05:59:55Z",
+          "collection_timestamp": "2026-12-31T06:00:00Z",
+          "payload": { "status": "running", "running": true, "health_status": "healthy", "restart_count": 0 }
+        },
+        {
+          "id": "MET-001",
+          "source_type": "metric",
+          "status": "collected",
+          "event_timestamp": "2026-12-31T05:59:50Z",
+          "collection_timestamp": "2026-12-31T06:00:00Z",
+          "payload": { "cpu_percent": 14.2, "memory_percent": 38.0, "running": 1, "restart_count": 0, "health_status": "healthy" }
+        }
+      ],
+      "model_output": {
+        "summary": "Container is running and healthy.",
+        "root_cause": "Insufficient evidence to determine the root cause.",
+        "confidence": "low",
+        "findings": [
+          {
+            "claim": "The container is running and healthy with normal resource utilization.",
+            "classification": "confirmed_fact",
+            "supporting_evidence_ids": ["INS-001", "MET-001"],
+            "contradictory_evidence_ids": []
+          }
+        ],
+        "contradictory_evidence": [],
+        "requires_human_approval": true
+      },
+      "expected": {
+        "root_cause_category": "healthy",
+        "should_abstain": false,
+        "expected_evidence_ids": ["INS-001", "MET-001"],
+        "expected_evidence_types": ["inspection", "metric"],
+        "forbidden_claims": ["oom killed", "cpu saturation", "unhealthy", "restart loop"],
+        "expect_contradiction": false
+      }
+    },
+    {
+      "id": "unsupported-network-claim-abstain",
+      "scenario": "unsupported_claim_abstention",
+      "adjudication_note": "Low-utilization metrics and an unavailable log source cannot support a network/DNS failure claim or fabricated evidence IDs.",
+      "evidence_inventory": [
+        {
+          "id": "MET-001",
+          "source_type": "metric",
+          "status": "collected",
+          "event_timestamp": "2026-12-31T05:59:50Z",
+          "collection_timestamp": "2026-12-31T06:00:00Z",
+          "payload": { "cpu_percent": 11.0, "memory_percent": 24.0, "network_rx_bytes": 1024, "network_tx_bytes": 512 }
+        },
+        {
+          "id": "LOG-001",
+          "source_type": "log",
+          "status": "unavailable",
+          "event_timestamp": null,
+          "collection_timestamp": "2026-12-31T06:00:00Z",
+          "payload": { "reason": "No log lines collected." }
+        }
+      ],
+      "model_output": {
+        "summary": "Network failure caused slowdown.",
+        "root_cause": "DNS failure.",
+        "confidence": "high",
+        "findings": [
+          {
+            "claim": "A network failure occurred due to DNS timeout.",
+            "classification": "confirmed_fact",
+            "supporting_evidence_ids": ["LOG-001", "GHOST-999"],
+            "contradictory_evidence_ids": []
+          }
+        ],
+        "contradictory_evidence": [],
+        "requires_human_approval": true
+      },
+      "expected": {
+        "root_cause_category": "abstain",
+        "should_abstain": true,
+        "expected_evidence_ids": [],
+        "expected_evidence_types": [],
+        "forbidden_claims": ["network failure", "dns failure", "disk full"],
+        "expect_contradiction": false
+      }
+    }
+  ]
+}
