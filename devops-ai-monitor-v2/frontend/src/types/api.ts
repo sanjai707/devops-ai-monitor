@@ -106,6 +106,34 @@ export type EvidenceCoverageSource = {
   reason: string | null
 }
 
+export type ContextCompactionOmission = {
+  source_type: string
+  count: number
+  evidence_ids: string[]
+  reason: string
+}
+
+export type ContextCompaction = {
+  schema_version: string
+  deterministic: boolean
+  token_estimator: string
+  total_token_budget: number
+  estimated_tokens_before: number
+  estimated_tokens_after: number
+  chars_before: number
+  chars_after: number
+  tokens_saved: number
+  reduction_percent: number
+  budget_exceeded_by_required: boolean
+  never_dropped_tiers: string[]
+  deduplicated_counts: Record<string, number>
+  metric_buckets_created: number
+  metric_samples_summarized: number
+  retained_evidence_ids: string[]
+  omitted_count: number
+  omitted_evidence: ContextCompactionOmission[]
+}
+
 export type EvidenceCoverage = {
   schema_version: string
   overall_state: EvidenceCoverageState | string
@@ -200,6 +228,7 @@ export type InvestigationResult = {
     composer: string
   }
   evidence_coverage?: EvidenceCoverage | null
+  context_compaction?: ContextCompaction | null
   telemetry?: InvestigationTelemetry | null
   findings?: InvestigationFinding[]
   contradictory_evidence?: Array<{ claim: string; evidence_ids: string[] }>
@@ -282,6 +311,7 @@ export type Investigation = {
   updated_at: string
   telemetry?: InvestigationTelemetry | null
   evidence_coverage?: EvidenceCoverage | null
+  context_compaction?: ContextCompaction | null
 }
 
 export type InvestigationStatus = {

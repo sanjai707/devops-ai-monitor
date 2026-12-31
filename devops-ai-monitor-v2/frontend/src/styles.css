@@ -1002,6 +1002,19 @@ tbody tr:hover { background: var(--surface-hover); }
 .coverage-reasons { margin-top: 9px; font-size: 11.5px; color: var(--text-secondary); }
 .coverage-reasons summary { cursor: pointer; color: var(--amber-text); font-weight: 500; }
 .coverage-reasons ul { margin: 6px 0 0; padding-left: 16px; display: grid; gap: 3px; }
+.compaction-line {
+  margin-top: 9px;
+  border-top: 1px solid var(--border-soft);
+  padding-top: 8px;
+  font-size: 11px;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+.compaction-meta strong { color: var(--text-secondary); font-weight: 600; }
+.compaction-details { margin-top: 5px; }
+.compaction-details summary { cursor: pointer; color: var(--accent-text); font-weight: 500; }
+.compaction-details ul { margin: 5px 0 0; padding-left: 16px; display: grid; gap: 3px; color: var(--text-secondary); }
+.compaction-details code { font-size: 10.5px; color: var(--text); overflow-wrap: anywhere; }
 
 .investigation-result { padding: 18px 20px 20px; }
 .summary-box, .root-cause-box { margin-bottom: 13px; border: 1px solid var(--accent-border); border-radius: var(--radius-md); background: var(--accent-soft); padding: 13px 15px; }
@@ -1019,6 +1032,18 @@ tbody tr:hover { background: var(--surface-hover); }
 .investigation-section h4.list-violet { color: var(--accent-text); }
 .investigation-section > p { margin: 0; color: var(--text-secondary); font-size: 12.5px; line-height: 1.6; }
 .investigation-section ul { display: grid; gap: 6px; margin: 0; padding-left: 18px; color: var(--text-secondary); font-size: 12.5px; line-height: 1.55; }
+.evidence-fact-list { list-style: none; padding-left: 0 !important; gap: 5px !important; }
+.evidence-fact-list li { display: flex; flex-wrap: wrap; align-items: baseline; gap: 6px 10px; }
+.evidence-fact-value { color: var(--text); }
+.evidence-fact-ref {
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--surface-elevated);
+  padding: 1px 6px;
+  color: var(--muted);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+}
 
 .finding-list, .recommendation-list { display: grid; gap: 9px; }
 .finding-card, .recommendation-card {

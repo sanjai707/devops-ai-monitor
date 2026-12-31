@@ -1,6 +1,7 @@
 import { AlertTriangle, BrainCircuit, ClipboardCheck, Clock, FileSearch, Gauge, Layers, ListChecks, RotateCw, ShieldCheck } from 'lucide-react'
 import { useEffect, useState } from 'react'
 import type {
+  ContextCompaction,
   EvidenceCoverage,
   Incident,
   Investigation,
@@ -64,13 +65,24 @@ function TelemetryStrip({ telemetry }: { telemetry: InvestigationTelemetry }) {
   )
 }
 
-function EvidenceCoverageStrip({ coverage }: { coverage: EvidenceCoverage }) {
+function EvidenceCoverageStrip({
+  coverage,
+  compaction,
+}: {
+  coverage: EvidenceCoverage
+  compaction?: ContextCompaction | null
+}) {
   const orderedSources = [...coverage.sources].sort((a, b) => {
     const aNa = a.state === 'not_applicable' ? 1 : 0
     const bNa = b.state === 'not_applicable' ? 1 : 0
     return aNa - bNa
   })
   const notableReasons = orderedSources.filter((src) => src.reason && src.state !== 'collected' && src.state !== 'not_applicable')
+  const omissionSummary = compaction && compaction.omitted_evidence.length > 0
+    ? compaction.omitted_evidence
+      .map((entry) => `${COVERAGE_SOURCE_LABELS[entry.source_type] || entry.source_type}: ${entry.count}`)
+      .join(', ')
+    : null
   return (
     <section className="coverage-strip" aria-label="Evidence coverage">
       <div className="coverage-strip-header">
@@ -127,6 +139,34 @@ function EvidenceCoverageStrip({ coverage }: { coverage: EvidenceCoverage }) {
             ))}
           </ul>
         </details>
+      )}
+      {compaction && (
+        <div className="compaction-line" aria-label="Context compaction summary">
+          <span className="compaction-meta">
+            <strong>Context compacted</strong>
+            {' · '}
+            {compaction.estimated_tokens_before.toLocaleString()} → {compaction.estimated_tokens_after.toLocaleString()} est. tok
+            {compaction.reduction_percent > 0 ? ` (−${compaction.reduction_percent}%)` : ''}
+            {' · '}
+            {compaction.omitted_count > 0
+              ? `${compaction.omitted_count} omitted${omissionSummary ? ` (${omissionSummary})` : ''}`
+              : '0 omitted · within budget'}
+          </span>
+          {compaction.omitted_evidence.length > 0 && (
+            <details className="compaction-details">
+              <summary>Omitted evidence IDs</summary>
+              <ul>
+                {compaction.omitted_evidence.map((entry) => (
+                  <li key={`omit-${entry.source_type}-${entry.reason}`}>
+                    <strong>{COVERAGE_SOURCE_LABELS[entry.source_type] || entry.source_type}</strong>
+                    {' '}({entry.count}, {entry.reason.replaceAll('_', ' ')}):{' '}
+                    <code>{entry.evidence_ids.join(', ')}</code>
+                  </li>
+                ))}
+              </ul>
+            </details>
+          )}
+        </div>
       )}
     </section>
   )
@@ -192,6 +232,7 @@ export function InvestigationPanel({
   )
   const telemetry = investigation?.telemetry || result?.telemetry || null
   const coverage = investigation?.evidence_coverage || result?.evidence_coverage || null
+  const compaction = investigation?.context_compaction || result?.context_compaction || null
   const [correction, setCorrection] = useState('')
   const isInFlight = investigation?.status === 'pending' || investigation?.status === 'processing'
   const [elapsedSeconds, setElapsedSeconds] = useState(0)
@@ -387,7 +428,7 @@ export function InvestigationPanel({
 
           {hasAssessment && result && (
             <div className="investigation-result">
-              {coverage && <EvidenceCoverageStrip coverage={coverage} />}
+              {coverage && <EvidenceCoverageStrip coverage={coverage} compaction={compaction} />}
 
               <div className="summary-box">
                 <div className="summary-heading"><BrainCircuit size={15} /><span>Observation · verified summary</span></div>
@@ -406,7 +447,7 @@ export function InvestigationPanel({
                       <li key={item.evidence_id}>
                         {item.source || 'Unspecified source'} reported {item.action || 'an unspecified action'}
                         {' '}({item.result || 'outcome not recorded'})
-                        {item.context ? ` — ${item.context}` : ''}
+                        {item.context ? ` — ${item.context}` : ''}{' '}
                         <small>{item.evidence_id} · Not independently verified</small>
                       </li>
                     ))}
@@ -424,8 +465,10 @@ export function InvestigationPanel({
                   <ul className="evidence-fact-list">
                     {result.evidence_facts!.slice(0, 30).map((fact, index) => (
                       <li key={`${fact.evidence_id}-${fact.field}-${index}`}>
-                        <strong>{fact.field}</strong>: {String(fact.value)}
-                        <small>{fact.evidence_id} · {fact.source_type}</small>
+                        <span className="evidence-fact-value">
+                          <strong>{fact.field}</strong>: {String(fact.value)}
+                        </span>
+                        <small className="evidence-fact-ref">{fact.evidence_id} · {fact.source_type}</small>
                       </li>
                     ))}
                   </ul>

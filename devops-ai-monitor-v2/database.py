@@ -1325,6 +1325,11 @@ class IncidentDatabase:
             if isinstance(parsed, dict) and isinstance(parsed.get("evidence_coverage"), dict)
             else None
         )
+        item["context_compaction"] = (
+            parsed.get("context_compaction")
+            if isinstance(parsed, dict) and isinstance(parsed.get("context_compaction"), dict)
+            else None
+        )
         return item
 
     def create_investigation(self, incident_id, force=False):

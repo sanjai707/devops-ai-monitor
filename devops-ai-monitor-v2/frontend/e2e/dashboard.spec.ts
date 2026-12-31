@@ -109,6 +109,31 @@ test('dashboard incident actions and approved evidence follow-up use the browser
         total_tokens: 1455,
         recorded_at: '2026-11-26T10:01:00Z',
       },
+      context_compaction: {
+        schema_version: 'context-compaction-v1',
+        deterministic: true,
+        token_estimator: 'utf8_bytes_div_4_ceil',
+        total_token_budget: 4000,
+        estimated_tokens_before: 2480,
+        estimated_tokens_after: 1120,
+        chars_before: 9920,
+        chars_after: 4480,
+        tokens_saved: 1360,
+        reduction_percent: 54.8,
+        budget_exceeded_by_required: false,
+        never_dropped_tiers: ['incident', 'inspection', 'typed_facts', 'gap_markers', 'coverage_summary'],
+        deduplicated_counts: { log: 12, docker_event: 3 },
+        metric_buckets_created: 4,
+        metric_samples_summarized: 24,
+        retained_evidence_ids: ['INC-001', 'INS-001'],
+        omitted_count: 3,
+        omitted_evidence: [
+          { source_type: 'log', count: 3, evidence_ids: ['LOG-020', 'LOG-021', 'LOG-022'], reason: 'source_cap_exceeded' },
+        ],
+      },
+      evidence_facts: [
+        { evidence_id: 'INS-001', source_type: 'inspection', field: 'exit_code', value: 137 },
+      ],
       timeline: [],
     },
     model_name: 'qwen2.5:3b',
@@ -221,6 +246,10 @@ test('dashboard incident actions and approved evidence follow-up use the browser
   await expect(page.getByLabel('Evidence coverage')).toBeVisible()
   await expect(page.getByText('Availability & freshness only — not causal confidence')).toBeVisible()
   await expect(page.getByText('2/5 collected · 1 partial · 1 stale · 1 unavailable')).toBeVisible()
+  await expect(page.getByLabel('Context compaction summary')).toBeVisible()
+  await expect(page.getByText(/2,480 → 1,120 est\. tok/)).toBeVisible()
+  await expect(page.getByText(/3 omitted \(Logs: 3\)/)).toBeVisible()
+  await expect(page.locator('.evidence-fact-ref').first()).toContainText('INS-001 · inspection')
 
   await page.getByRole('button', { name: 'Ack' }).click()
   const incidentRow = page.getByRole('row').filter({ hasText: 'Browser test container stopped' })
