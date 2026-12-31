@@ -75,9 +75,19 @@ at read time (`provider: "docker"`, `resource_identity`) with no schema migratio
 - **API routes:** `GET /providers/kubernetes/{pods,deployments,nodes,events,resources,diagnostics,metrics}`
   (protected by `API_KEY` middleware; return `503` when disabled).
 
-**Deliberately not yet built:** real-cluster validation, `metrics-server` live
-CPU/memory usage collection, Kubernetes pod log collection, follow-up evidence
-integration, and AWS connector implementation (AWS remains a disabled
+**Live local/CI validation (Phase 9C, 2026-12-31):** Validated against a
+disposable single-node `k3d` (`v5.8.3`, SHA-256 verified, `traefik`/`servicelb`/
+`metrics-server` disabled) cluster in GitHub Actions workflow
+[k8s-live-validation.yml](../../.github/workflows/k8s-live-validation.yml)
+(run #1, commit `4307dec`, job `164103171804`, all steps `success` including
+`always()` teardown) using [validate_k8s_live.py](../scripts/validate_k8s_live.py)
+and a namespace-scoped read-only ServiceAccount (`pods`/`events` `get`/`list`/`watch`
+only; `create pods` and `get secrets` denied).
+
+**Deliberately not yet built / unverified:** `metrics-server` live CPU/memory
+usage collection, Kubernetes pod log collection, follow-up evidence integration,
+cluster-scoped node RBAC live validation, AWS/EKS or production cluster
+validation, and AWS connector implementation (AWS remains a disabled
 placeholder). **Residual limits:** single-node SQLite persistence, shared API
 key without RBAC/OIDC, no cross-provider incident correlation yet, and Docker
 `name_fallback` cannot distinguish a recreated unnamed/unlabeled container whose
