@@ -2,7 +2,7 @@
 
 Read-only Docker container monitoring, SQLite incident management, and evidence-grounded investigation powered by a local Ollama model (`qwen2.5:3b`).
 
-> **Scope honesty:** This repository provides a working **Docker Engine** monitoring and local AI analysis platform, plus an optional **default-off read-only Kubernetes REST provider** (pods, deployments, nodes, redacted events; verified with mocked unit tests, not yet tested against a live cluster). AWS remains a disabled placeholder (`unconfigured` status only), and there is no built-in user login, RBAC, MFA, or TLS termination.
+> **Scope honesty:** This repository provides a working **Docker Engine** monitoring and local AI analysis platform, plus an optional **default-off read-only Kubernetes provider slice (Phase 9B)** implementing the Phase 9A contract (stable resource identity, pods/deployments/nodes, health mapping, normalised diagnostics, declared-only spec/status metrics, and redacted/bounded events; verified with mocked unit tests only — **not yet tested against a real cluster** and **`metrics-server` live CPU/memory usage and pod logs are not collected**). AWS remains a disabled placeholder (`unconfigured` status only), and there is no built-in user login, RBAC, MFA, or TLS termination.
 
 ## Architecture
 
@@ -152,12 +152,12 @@ Configure these in `devops-ai-monitor-v2/.env` (never commit `.env`). See [`.env
 | `RATE_LIMIT_TRUST_PROXY_HEADERS` | `false` | Trust `X-Forwarded-For` only when deployed behind a trusted reverse proxy. |
 | `REMEDIATION_DISABLED` | `true` | Keeps `/remediation/read-only-check` disabled unless explicitly turned on. |
 | `CORS_ALLOWED_ORIGINS` | `http://127.0.0.1:3000,http://localhost:3000` | Comma-separated allowed browser origins. |
-| `KUBERNETES_ENABLED` | `false` | Enables the optional read-only Kubernetes REST provider (`GET` only: pods, deployments, nodes, events). |
+| `KUBERNETES_ENABLED` | `false` | Enables the optional read-only Kubernetes provider slice (allowlisted `GET` only: `/version`, pods, deployments, nodes, events; never Secrets/env/exec/logs). |
 | `KUBERNETES_API_SERVER` | empty | Kubernetes API server URL (`https://...`); falls back to in-cluster `KUBERNETES_SERVICE_HOST`/`PORT`. |
-| `KUBERNETES_BEARER_TOKEN_FILE` | in-cluster SA path | Path to read-only bearer token file (or set `KUBERNETES_BEARER_TOKEN` in secret manager). Never logged. |
+| `KUBERNETES_BEARER_TOKEN_FILE` | in-cluster SA path | Path to read-only bearer token file (or set `KUBERNETES_BEARER_TOKEN` in secret manager). Never logged; kubeconfig files are never read. |
 | `KUBERNETES_CA_CERT_PATH` | empty | Optional CA bundle path; falls back to in-cluster CA when present. |
 | `KUBERNETES_VERIFY_TLS` | `true` | TLS certificate verification for Kubernetes API requests. |
-| `KUBERNETES_NAMESPACE` / `CLUSTER_ID` | empty / `default` | Optional default namespace scope and cluster identifier for canonical resource IDs. |
+| `KUBERNETES_NAMESPACE` / `CLUSTER_ID` / `CONTEXT` | empty / `default` | Optional default namespace scope and cluster/context label (`KUBERNETES_CLUSTER_ID`, falling back to `KUBERNETES_CONTEXT`) for stable resource identities. |
 | `AWS_ENABLED` | `false` | Status flag for unimplemented AWS adapter (placeholder only). |
 | `OTEL_ENABLED` | `false` | Enables optional OpenTelemetry tracing and metrics export. |
 | `OTEL_EXPORTER_OTLP_ENDPOINT` | `http://otel-collector:4318` | OTLP/HTTP collector endpoint when telemetry is enabled. |
@@ -220,4 +220,4 @@ See [SECURITY.md](SECURITY.md) for the full threat model and residual risks, [CH
 ## Limitations & Roadmap
 
 - **Known limitations:** Single-node SQLite storage; shared API key only (no user accounts, RBAC, MFA, or signed audit identities); no built-in TLS termination or rate limiting; pattern-based secret redaction is not exhaustive; `docker-socket-proxy` with `CONTAINERS=1` still exposes container inspect payloads (including environment variables) to the proxy/backend trust boundary even though the app never collects or stores container env vars; AI findings are advisory hypotheses, not authoritative root-cause proof.
-- **Planned roadmap:** Authenticated reverse proxy / OIDC identity integration, PostgreSQL storage option for multi-replica deployments, read-only Kubernetes adapter, trace storage backend for OpenTelemetry, and independently labeled root-cause evaluation benchmarks.
+- **Planned roadmap:** Authenticated reverse proxy / OIDC identity integration, PostgreSQL storage option for multi-replica deployments, real-cluster Kubernetes validation (`metrics-server` usage and pod logs remain uncollected in Phase 9B), trace storage backend for OpenTelemetry, and independently labeled root-cause evaluation benchmarks.

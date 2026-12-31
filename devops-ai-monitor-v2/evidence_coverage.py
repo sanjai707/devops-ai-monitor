@@ -11,6 +11,7 @@ SOURCE_CAPABILITY_REQUIREMENTS = {
     "inspection": "diagnostics",
     "metric": "metrics",
     "docker_event": "events",
+    "kubernetes_event": "events",
     "log": "logs",
 }
 
@@ -71,6 +72,7 @@ def _error_for_source(source_type, collection_errors):
         "metric": ("metric",),
         "log": ("log",),
         "docker_event": ("event",),
+        "kubernetes_event": ("event",),
     }.get(source_type, ())
     if not keywords:
         return None
@@ -121,6 +123,7 @@ def build_evidence_coverage(
     reference_time=None,
     max_metric_samples=60,
     provider_capabilities=None,
+    provider=None,
 ):
     """Build a deterministic per-source evidence coverage summary.
 
@@ -154,10 +157,16 @@ def build_evidence_coverage(
         elif isinstance(source_type, str):
             by_source.setdefault(source_type, []).append(item)
 
+    norm_provider = str(provider).strip().lower() if isinstance(provider, str) and provider.strip() else None
+    sources_to_evaluate = list(CANONICAL_SOURCES)
+    if norm_provider == "kubernetes" and "kubernetes_event" not in by_source:
+        sources_to_evaluate.append("kubernetes_event")
+    sources_to_evaluate.extend(
+        sorted(key for key in by_source if key not in sources_to_evaluate)
+    )
+
     sources_report = []
-    for source_type in list(CANONICAL_SOURCES) + sorted(
-        key for key in by_source if key not in CANONICAL_SOURCES
-    ):
+    for source_type in sources_to_evaluate:
         items = by_source.get(source_type, [])
         collected_items = [item for item in items if item.get("status") == "collected"]
         incomplete_items = [item for item in items if item.get("status") == "incomplete"]
@@ -185,7 +194,7 @@ def build_evidence_coverage(
         )
         if latest_event_dt is not None:
             age_seconds = max(0.0, round((ref_dt - latest_event_dt).total_seconds(), 1))
-            if source_type in {"docker_event", "log"} and window_start is not None:
+            if source_type in {"docker_event", "kubernetes_event", "log"} and window_start is not None:
                 is_stale = latest_event_dt < window_start
             else:
                 is_stale = age_seconds > stale_threshold
@@ -219,7 +228,11 @@ def build_evidence_coverage(
         reason = None
 
         if not items:
-            if unsupported_by_provider:
+            if norm_provider == "kubernetes" and source_type == "docker_event":
+                state = "not_applicable"
+                freshness_status = "not_applicable"
+                reason = "Docker lifecycle events do not apply to kubernetes resources."
+            elif unsupported_by_provider:
                 state = "not_supported"
                 freshness_status = "not_supported"
                 reason = f"Provider does not declare the '{required_capability}' capability."

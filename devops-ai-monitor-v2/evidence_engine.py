@@ -1,8 +1,14 @@
 """Extract only typed, directly observed facts from collected evidence."""
 FIELD_ALLOWLIST = {
-    "inspection": ("status", "running", "health_status", "health_failing_streak", "exit_code", "oom_killed", "restart_count", "started_at", "finished_at"),
+    "inspection": (
+        "status", "running", "health_status", "health_failing_streak", "exit_code",
+        "oom_killed", "restart_count", "started_at", "finished_at",
+        "phase", "ready_containers", "total_containers", "replicas",
+        "ready_replicas", "available_replicas", "unschedulable",
+    ),
     "metric": ("cpu_percent", "memory_percent", "memory_usage_bytes", "memory_limit_bytes", "restart_count", "health_status", "network_rx_bytes", "network_tx_bytes"),
     "docker_event": ("action",),
+    "kubernetes_event": ("reason", "type", "count", "involved_kind", "involved_name"),
     "log": ("line",),
     "incident": ("type", "severity", "title"),
 }
@@ -20,11 +26,11 @@ def build_evidence_facts(evidence_inventory):
             value = payload.get(field)
             if value is None:
                 continue
-            if field in {"running", "oom_killed"} and not isinstance(value, bool):
+            if field in {"running", "oom_killed", "unschedulable"} and not isinstance(value, bool):
                 continue
-            if field in {"exit_code", "restart_count", "health_failing_streak", "memory_usage_bytes", "memory_limit_bytes", "network_rx_bytes", "network_tx_bytes", "cpu_percent", "memory_percent"} and (isinstance(value, bool) or not isinstance(value, (int, float))):
+            if field in {"exit_code", "restart_count", "health_failing_streak", "memory_usage_bytes", "memory_limit_bytes", "network_rx_bytes", "network_tx_bytes", "cpu_percent", "memory_percent", "ready_containers", "total_containers", "replicas", "ready_replicas", "available_replicas", "count"} and (isinstance(value, bool) or not isinstance(value, (int, float))):
                 continue
-            if field in {"status", "health_status", "action", "started_at", "finished_at", "type", "severity", "title"} and not isinstance(value, str):
+            if field in {"status", "health_status", "action", "started_at", "finished_at", "type", "severity", "title", "phase", "reason", "involved_kind", "involved_name"} and not isinstance(value, str):
                 continue
             facts.append({"evidence_id": evidence_id, "source_type": source_type, "field": field, "value": value})
         if source_type == "metric_rollup":

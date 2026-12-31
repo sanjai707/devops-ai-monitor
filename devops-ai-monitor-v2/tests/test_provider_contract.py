@@ -5,6 +5,7 @@ from unittest.mock import Mock, patch
 
 from providers import (
     DockerProvider,
+    KubernetesProvider,
     ProviderOperationError,
     ProviderState,
     ResourceIdentity,
@@ -114,3 +115,25 @@ class ProviderContractTests(unittest.TestCase):
 
         self.assertEqual(raised.exception.code, "unsupported_capability")
         self.assertEqual(raised.exception.operation, "get_metrics")
+
+    def test_docker_and_kubernetes_share_contract_surface(self):
+        expected_methods = (
+            "name",
+            "capabilities",
+            "status",
+            "health",
+            "list_resources",
+            "get_resource",
+            "collect_diagnostics",
+            "get_metrics",
+            "get_events",
+            "get_logs",
+        )
+        for provider in (DockerProvider(), KubernetesProvider()):
+            for method_name in expected_methods:
+                self.assertTrue(
+                    callable(getattr(provider, method_name, None)),
+                    f"{provider.name()} missing {method_name}",
+                )
+            self.assertIsInstance(provider.capabilities(), tuple)
+            self.assertEqual(provider.name(), provider.health()["provider"])

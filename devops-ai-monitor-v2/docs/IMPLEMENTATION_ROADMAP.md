@@ -12,8 +12,9 @@ This repository previously used overlapping phase numbers (`0–15` below) for h
 | └─ **8C: Labelled evaluation** | Independently adjudicated synthetic root-cause labels, calibration/abstention/unsupported-claim CI gate (`evaluate_labelled.py`) | **Implemented (`9312c7b`)** |
 | └─ **8D: Metric depth** | Deterministic rollups (`min`/`max`/`avg`/`p95`), gap-aware rates, shadow median/MAD baseline, batched `/containers/fleet-snapshot` polling | **Implemented (`9024f54`)** |
 | **Phase 9 — Portfolio & normalized providers** | Cross-service views and normalized provider adapters built on stable resource identity | **In progress** |
-| └─ **9A: Stable identity + Docker parity contract** | `StableResourceIdentity`, full `DockerProvider` contract parity, `not_supported` vs `unavailable` coverage mapping, additive back-compat enrichment for pre-9A rows | **Implemented (2026-12-31)** |
-| └─ **9B+: Kubernetes / AWS slices** | Normalized K8s metrics/events/evidence; AWS only when real collection + tests exist | Planned |
+| └─ **9A: Stable identity + Docker parity contract** | `StableResourceIdentity`, full `DockerProvider` contract parity, `not_supported` vs `unavailable` coverage mapping, additive back-compat enrichment for pre-9A rows | **Implemented (`3e6a857`)** |
+| └─ **9B: Kubernetes normalised slice** | Read-only allowlisted `KubernetesProvider` on 9A contract: namespace-scoped `StableResourceIdentity` (UID with deterministic fallback), pod/deployment/node health mapping, normalised diagnostics, honest spec/status-only metrics (no metrics-server usage), redacted/bounded events, `evidence_coverage` + `evidence_engine` mapping, mock/fake-client tests | **Implemented (2026-12-31, mock-verified only)** |
+| └─ **9C+: Live cluster validation / AWS slice** | Validate Kubernetes provider against a real cluster; add metrics-server usage and pod logs only with explicit read-only RBAC + tests; AWS only when real collection + tests exist | Planned |
 | **Separate gated track — Safe remediation** | Read-only allowlist and emergency disable (`REMEDIATION_DISABLED=true`) are implemented; any state-changing action remains separately safety-gated and human-approved (not a prerequisite for Phase 8/9) | Safety-gated |
 
 ## Historical Milestone Log (legacy 0–15 numbering)

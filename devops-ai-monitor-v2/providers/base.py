@@ -69,7 +69,11 @@ def normalize_display_name(name: Optional[str], fallback: str = "") -> str:
     return cleaned or str(fallback or "").strip()
 
 
-def extract_stable_label_spec(provider: str, labels: Optional[dict[str, Any]]) -> Optional[dict[str, str]]:
+def extract_stable_label_spec(
+    provider: str,
+    labels: Optional[dict[str, Any]],
+    resource_name: Optional[str] = None,
+) -> Optional[dict[str, str]]:
     """Extract deterministic provider labels that survive container/pod recreation.
 
     Explicitly includes replica/container-number discriminators so scaled peers
@@ -99,10 +103,13 @@ def extract_stable_label_spec(provider: str, labels: Optional[dict[str, Any]]) -
         instance = labels.get("app.kubernetes.io/instance")
         app_name = labels.get("app.kubernetes.io/name")
         if isinstance(instance, str) and instance.strip() and isinstance(app_name, str) and app_name.strip():
-            return {
+            spec = {
                 "app_instance": instance.strip()[:120],
                 "app_name": app_name.strip()[:120],
             }
+            if isinstance(resource_name, str) and resource_name.strip():
+                spec["resource_name"] = resource_name.strip()[:253]
+            return spec
         return None
 
     return None
@@ -123,6 +130,7 @@ class StableResourceIdentity:
     environment_id: str
     cluster_id: Optional[str] = None
     account_id: Optional[str] = None
+    namespace: Optional[str] = None
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
@@ -139,12 +147,13 @@ def build_stable_resource_identity(
     environment_id: Optional[str] = None,
     cluster_id: Optional[str] = None,
     account_id: Optional[str] = None,
+    namespace: Optional[str] = None,
 ) -> StableResourceIdentity:
     """Build a deterministic, collision-safe StableResourceIdentity.
 
-    Precedence for ``stable_key`` (scoped by org/env/cluster/account):
+    Precedence for ``stable_key`` (scoped by org/env/cluster/account and optional namespace):
     1. ``label``: explicit ``devops-ai-monitor.resource-key`` or compose/k8s app labels
-       (includes replica number so distinct peers never merge).
+       (includes replica/resource-name discriminator so distinct peers never merge).
     2. ``name_fallback``: non-empty display name distinct from native_id.
     3. ``native_id``: provider-native ID when no label or distinct name exists.
     """
@@ -155,6 +164,7 @@ def build_stable_resource_identity(
     env = str(environment_id or os.getenv("ENVIRONMENT_ID", "local")).strip() or "local"
     norm_cluster = str(cluster_id).strip() if isinstance(cluster_id, str) and cluster_id.strip() else None
     norm_account = str(account_id).strip() if isinstance(account_id, str) and account_id.strip() else None
+    norm_namespace = str(namespace).strip() if isinstance(namespace, str) and namespace.strip() else None
 
     # Validate required fields via existing ResourceIdentity contract.
     base_identity = ResourceIdentity(
@@ -167,7 +177,11 @@ def build_stable_resource_identity(
         cluster_id=norm_cluster,
     )
     resolved_name = normalize_display_name(display_name, fallback=norm_native)
-    label_spec = extract_stable_label_spec(norm_provider, labels)
+    label_spec = extract_stable_label_spec(
+        norm_provider,
+        labels,
+        resource_name=resolved_name if norm_provider == "kubernetes" else None,
+    )
 
     scope_dict = {
         "organization_id": org,
@@ -177,6 +191,8 @@ def build_stable_resource_identity(
         "cluster_id": norm_cluster,
         "account_id": norm_account,
     }
+    if norm_namespace is not None:
+        scope_dict["namespace"] = norm_namespace
     if label_spec is not None:
         basis = "label"
         payload = {**scope_dict, "basis": basis, "labels": label_spec}
@@ -205,6 +221,7 @@ def build_stable_resource_identity(
         environment_id=env,
         cluster_id=norm_cluster,
         account_id=norm_account,
+        namespace=norm_namespace,
     )
 
 
@@ -222,6 +239,7 @@ SOURCE_CAPABILITY_REQUIREMENTS = {
     "inspection": ProviderCapability.DIAGNOSTICS.value,
     "metric": ProviderCapability.METRICS.value,
     "docker_event": ProviderCapability.EVENTS.value,
+    "kubernetes_event": ProviderCapability.EVENTS.value,
     "log": ProviderCapability.LOGS.value,
 }
 
@@ -264,11 +282,14 @@ class ProviderStatus:
     capabilities: tuple[str, ...] = ()
     error: Optional[str] = None
     message: Optional[str] = None
+    capability_details: Optional[dict[str, str]] = None
 
     def to_dict(self):
         result = asdict(self)
         result["state"] = self.state.value
         result["capabilities"] = list(self.capabilities)
+        if self.capability_details is None:
+            result.pop("capability_details", None)
         return result
 
 

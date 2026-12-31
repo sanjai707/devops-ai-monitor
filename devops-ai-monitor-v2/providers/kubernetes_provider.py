@@ -1,9 +1,24 @@
-"""Optional, strictly read-only Kubernetes API provider (default disabled)."""
+"""Optional, strictly read-only Kubernetes API provider (default disabled).
+
+Implements the Phase 9A InfrastructureProvider contract for pods, deployments,
+nodes, normalised diagnostics, honestly bounded spec/status metrics, and
+redacted/bounded events. Never reads Secrets or container env vars, never runs
+exec/port-forward, and never performs mutating HTTP calls.
+
+Limitations:
+- metrics-server CPU/memory usage is NOT collected in this slice; `metrics`
+  capability is intentionally omitted from `capabilities()` and marked
+  ``unavailable`` in `capability_details()`.
+- Pod logs and follow-up evidence collection are NOT implemented in this slice.
+- Validated against mocked/fake Kubernetes API clients only (no live cluster yet).
+"""
 
 import os
 import re
+from datetime import datetime, timezone
+from decimal import Decimal, InvalidOperation
 from pathlib import Path
-from typing import Optional
+from typing import Any, Optional
 from urllib.parse import quote, urlsplit
 
 import httpx
@@ -17,6 +32,7 @@ from providers.base import (
     ProviderState,
     ProviderStatus,
     ResourceIdentity,
+    build_stable_resource_identity,
 )
 
 IN_CLUSTER_TOKEN_PATH = "/var/run/secrets/kubernetes.io/serviceaccount/token"
@@ -24,10 +40,60 @@ IN_CLUSTER_CA_PATH = "/var/run/secrets/kubernetes.io/serviceaccount/ca.crt"
 _DNS_LABEL_PATTERN = re.compile(r"^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?$")
 _K8S_NAME_PATTERN = re.compile(r"^[a-z0-9]([-a-z0-9.]{0,251}[a-z0-9])?$")
 _MAX_LIST_LIMIT = 200
+_MAX_EVENT_MESSAGE_RAW = 4000
+_MAX_EVENT_MESSAGE_LEN = 500
+_UNHEALTHY_WAIT_REASONS = frozenset({
+    "CrashLoopBackOff",
+    "ErrImagePull",
+    "ImagePullBackOff",
+    "CreateContainerConfigError",
+    "CreateContainerError",
+    "RunContainerError",
+    "InvalidImageName",
+})
+_ALLOWED_RESOURCE_KINDS = frozenset({"pod", "deployment", "node"})
+
+_DNS_SEG = r"[a-z0-9](?:[-a-z0-9]{0,61}[a-z0-9])?"
+_NAME_SEG = r"[a-z0-9](?:[-a-z0-9.]{0,251}[a-z0-9])?"
+_ALLOWED_GET_PATH_PATTERNS = (
+    re.compile(r"^/version$"),
+    re.compile(r"^/api/v1/pods$"),
+    re.compile(rf"^/api/v1/namespaces/{_DNS_SEG}/pods$"),
+    re.compile(rf"^/api/v1/namespaces/{_DNS_SEG}/pods/{_NAME_SEG}$"),
+    re.compile(r"^/apis/apps/v1/deployments$"),
+    re.compile(rf"^/apis/apps/v1/namespaces/{_DNS_SEG}/deployments$"),
+    re.compile(rf"^/apis/apps/v1/namespaces/{_DNS_SEG}/deployments/{_NAME_SEG}$"),
+    re.compile(r"^/api/v1/nodes$"),
+    re.compile(rf"^/api/v1/nodes/{_NAME_SEG}$"),
+    re.compile(r"^/api/v1/events$"),
+    re.compile(rf"^/api/v1/namespaces/{_DNS_SEG}/events$"),
+)
+
+_MEMORY_MULTIPLIERS = {
+    "": 1,
+    "K": 1000,
+    "M": 1000 ** 2,
+    "G": 1000 ** 3,
+    "T": 1000 ** 4,
+    "P": 1000 ** 5,
+    "Ki": 1024,
+    "Mi": 1024 ** 2,
+    "Gi": 1024 ** 3,
+    "Ti": 1024 ** 4,
+    "Pi": 1024 ** 5,
+}
+_MEMORY_PATTERN = re.compile(r"^([0-9]+(?:\.[0-9]+)?)(Ki|Mi|Gi|Ti|Pi|K|M|G|T|P)?$")
+_CPU_PATTERN = re.compile(r"^([0-9]+(?:\.[0-9]+)?)(n|u|m)?$")
 
 
 def _truthy(value: Optional[str]) -> bool:
     return (value or "").strip().lower() in {"1", "true", "yes", "on"}
+
+
+def _is_allowed_read_path(path: str) -> bool:
+    if not isinstance(path, str) or ".." in path or "?" in path or "#" in path:
+        return False
+    return any(pattern.match(path) for pattern in _ALLOWED_GET_PATH_PATTERNS)
 
 
 def _validate_namespace(namespace: Optional[str]) -> Optional[str]:
@@ -118,8 +184,351 @@ def _timeout_seconds() -> float:
         return 10.0
 
 
+def _resolve_cluster_id() -> str:
+    return (
+        os.getenv("KUBERNETES_CLUSTER_ID", "").strip()
+        or os.getenv("KUBERNETES_CONTEXT", "").strip()
+        or "default"
+    )
+
+
+def _parse_cpu_millicores(raw: Any) -> Optional[int]:
+    if raw is None or isinstance(raw, bool):
+        return None
+    match = _CPU_PATTERN.match(str(raw).strip())
+    if not match:
+        return None
+    try:
+        num = Decimal(match.group(1))
+    except InvalidOperation:
+        return None
+    unit = match.group(2) or ""
+    if unit == "n":
+        return int(num / Decimal(1_000_000))
+    if unit == "u":
+        return int(num / Decimal(1_000))
+    if unit == "m":
+        return int(num)
+    return int(num * Decimal(1000))
+
+
+def _parse_memory_bytes(raw: Any) -> Optional[int]:
+    if raw is None or isinstance(raw, bool):
+        return None
+    match = _MEMORY_PATTERN.match(str(raw).strip())
+    if not match:
+        return None
+    try:
+        num = Decimal(match.group(1))
+    except InvalidOperation:
+        return None
+    multiplier = _MEMORY_MULTIPLIERS.get(match.group(2) or "")
+    if multiplier is None:
+        return None
+    return int(num * Decimal(multiplier))
+
+
+def _aggregate_container_resources(containers: list[Any]) -> dict[str, dict[str, Optional[int]]]:
+    req_cpu = req_mem = lim_cpu = lim_mem = None
+    for container in containers or []:
+        if not isinstance(container, dict):
+            continue
+        resources = container.get("resources")
+        if not isinstance(resources, dict):
+            continue
+        requests = resources.get("requests") if isinstance(resources.get("requests"), dict) else {}
+        limits = resources.get("limits") if isinstance(resources.get("limits"), dict) else {}
+        rc = _parse_cpu_millicores(requests.get("cpu"))
+        rm = _parse_memory_bytes(requests.get("memory"))
+        lc = _parse_cpu_millicores(limits.get("cpu"))
+        lm = _parse_memory_bytes(limits.get("memory"))
+        if rc is not None:
+            req_cpu = (req_cpu or 0) + rc
+        if rm is not None:
+            req_mem = (req_mem or 0) + rm
+        if lc is not None:
+            lim_cpu = (lim_cpu or 0) + lc
+        if lm is not None:
+            lim_mem = (lim_mem or 0) + lm
+    return {
+        "requests": {"cpu_millicores": req_cpu, "memory_bytes": req_mem},
+        "limits": {"cpu_millicores": lim_cpu, "memory_bytes": lim_mem},
+    }
+
+
+def _extract_conditions(raw_conditions: Any) -> list[dict[str, Any]]:
+    conditions = []
+    for cond in raw_conditions or []:
+        if not isinstance(cond, dict):
+            continue
+        entry = {
+            "type": str(cond.get("type") or ""),
+            "status": str(cond.get("status") or ""),
+            "reason": cond.get("reason"),
+        }
+        if cond.get("lastTransitionTime"):
+            entry["last_transition_time"] = cond.get("lastTransitionTime")
+        conditions.append(entry)
+    return conditions
+
+
+def _extract_container_statuses(raw_statuses: Any) -> list[dict[str, Any]]:
+    """Extract only safe runtime fields from containerStatuses (never env/args/secrets)."""
+    parsed = []
+    for cs in raw_statuses or []:
+        if not isinstance(cs, dict):
+            continue
+        state_obj = cs.get("state") if isinstance(cs.get("state"), dict) else {}
+        last_state = cs.get("lastState") if isinstance(cs.get("lastState"), dict) else {}
+        state_name = "unknown"
+        reason = None
+        exit_code = None
+        oom_killed = False
+        started_at = None
+        finished_at = None
+        if isinstance(state_obj.get("running"), dict):
+            state_name = "running"
+            started_at = state_obj["running"].get("startedAt")
+        elif isinstance(state_obj.get("waiting"), dict):
+            state_name = "waiting"
+            reason = state_obj["waiting"].get("reason")
+        elif isinstance(state_obj.get("terminated"), dict):
+            term = state_obj["terminated"]
+            state_name = "terminated"
+            reason = term.get("reason")
+            exit_code = term.get("exitCode")
+            oom_killed = reason == "OOMKilled"
+            started_at = term.get("startedAt")
+            finished_at = term.get("finishedAt")
+        if not oom_killed and isinstance(last_state.get("terminated"), dict):
+            last_term = last_state["terminated"]
+            if last_term.get("reason") == "OOMKilled":
+                oom_killed = True
+            if exit_code is None:
+                exit_code = last_term.get("exitCode")
+        parsed.append({
+            "name": str(cs.get("name") or ""),
+            "ready": bool(cs.get("ready", False)),
+            "restart_count": int(cs.get("restartCount") or 0),
+            "state": state_name,
+            "reason": reason,
+            "exit_code": exit_code,
+            "oom_killed": oom_killed,
+            "started_at": started_at,
+            "finished_at": finished_at,
+        })
+    return parsed
+
+
+def _pod_health_status(
+    phase: str,
+    ready_count: int,
+    total_count: int,
+    conditions: list[dict[str, Any]],
+    container_statuses: list[dict[str, Any]],
+) -> str:
+    norm_phase = str(phase or "Unknown").strip()
+    if norm_phase == "Failed":
+        return "unhealthy"
+    if norm_phase == "Succeeded":
+        return "completed"
+    if norm_phase == "Pending":
+        if any(cs.get("reason") in _UNHEALTHY_WAIT_REASONS for cs in container_statuses):
+            return "unhealthy"
+        return "pending"
+    if norm_phase == "Running":
+        if any(cs.get("reason") in _UNHEALTHY_WAIT_REASONS for cs in container_statuses):
+            return "unhealthy"
+        ready_cond = next((c for c in conditions if c.get("type") == "Ready"), None)
+        if total_count > 0 and ready_count == 0:
+            return "unhealthy"
+        if ready_cond is not None and ready_cond.get("status") == "False":
+            return "degraded" if ready_count > 0 else "unhealthy"
+        if total_count > 0 and ready_count < total_count:
+            return "degraded"
+        return "healthy"
+    return "unknown"
+
+
+def _deployment_status_and_health(desired: int, ready: int, available: int) -> tuple[str, str]:
+    if desired <= 0:
+        return "scaled_to_zero", "scaled_to_zero"
+    if available >= desired and ready >= desired:
+        return "ready", "healthy"
+    if available > 0:
+        return "degraded", "degraded"
+    return "degraded", "unhealthy"
+
+
+def _node_status_and_health(ready_status: str, unschedulable: bool) -> tuple[str, str]:
+    if ready_status == "True":
+        return "ready", ("degraded" if unschedulable else "healthy")
+    if ready_status == "False":
+        return "not_ready", "unhealthy"
+    return "unknown", "unknown"
+
+
+def _parse_timestamp(value: Any) -> Optional[datetime]:
+    if value is None or isinstance(value, bool):
+        return None
+    if isinstance(value, (int, float)):
+        try:
+            return datetime.fromtimestamp(float(value), tz=timezone.utc)
+        except (OSError, OverflowError, ValueError):
+            return None
+    if isinstance(value, str) and value.strip():
+        try:
+            parsed = datetime.fromisoformat(value.strip().replace("Z", "+00:00"))
+            if parsed.tzinfo is None:
+                parsed = parsed.replace(tzinfo=timezone.utc)
+            return parsed.astimezone(timezone.utc)
+        except ValueError:
+            return None
+    return None
+
+
+def _parse_resource_ref(resource_id: str, default_namespace: Optional[str]) -> tuple[str, Optional[str], str]:
+    """Parse ``[kind:][namespace/]name`` into ``(kind, namespace, name)``."""
+    raw = str(resource_id or "").strip()
+    kind = "pod"
+    if ":" in raw:
+        kind_part, remainder = raw.split(":", 1)
+        norm_kind = kind_part.strip().lower()
+        if norm_kind not in _ALLOWED_RESOURCE_KINDS:
+            raise ProviderOperationError(
+                provider="kubernetes",
+                operation="parse_resource_id",
+                code="invalid_resource_kind",
+                message="Unsupported Kubernetes resource kind (allowed: pod, deployment, node).",
+                status_code=400,
+            )
+        kind = norm_kind
+        raw = remainder.strip()
+
+    if kind == "node":
+        return kind, None, _validate_name(raw, "node")
+
+    if "/" in raw:
+        ns_part, name_part = raw.split("/", 1)
+        ns = _validate_namespace(ns_part) or (default_namespace or "default")
+        name = _validate_name(name_part, kind)
+    else:
+        ns = default_namespace or "default"
+        name = _validate_name(raw, kind)
+    return kind, ns, name
+
+
+def _safe_redact_and_truncate(raw_message: str, max_len: int = _MAX_EVENT_MESSAGE_LEN) -> tuple[str, bool]:
+    bounded_raw = raw_message[:_MAX_EVENT_MESSAGE_RAW]
+    redacted = redact_log_secrets(bounded_raw)
+    truncated = len(raw_message) > _MAX_EVENT_MESSAGE_RAW or len(redacted) > max_len
+    return redacted[:max_len], truncated
+
+
+def build_kubernetes_evidence_inventory(
+    *,
+    resource_id: str,
+    diagnostics: Optional[dict[str, Any]] = None,
+    events: Optional[list[dict[str, Any]]] = None,
+    metrics: Optional[dict[str, Any]] = None,
+    collection_timestamp: Optional[str] = None,
+) -> list[dict[str, Any]]:
+    """Convert normalised Kubernetes snapshots into evidence_inventory entries.
+
+    Honestly emits `metric` as `unavailable` when live metrics-server usage is
+    not collected, while preserving any declared requests/limits/counts in the
+    payload for transparency.
+    """
+    collected_at = collection_timestamp or datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    inventory: list[dict[str, Any]] = []
+
+    if isinstance(diagnostics, dict):
+        inventory.append({
+            "id": f"K8S-INSP-{resource_id}",
+            "source_type": "inspection",
+            "status": "collected",
+            "event_timestamp": diagnostics.get("observed_at") or collected_at,
+            "collection_timestamp": collected_at,
+            "payload": {
+                "provider": "kubernetes",
+                "kind": diagnostics.get("kind"),
+                "status": diagnostics.get("status"),
+                "health_status": diagnostics.get("health_status"),
+                "running": diagnostics.get("running"),
+                "phase": diagnostics.get("phase"),
+                "ready_containers": diagnostics.get("ready_containers"),
+                "total_containers": diagnostics.get("total_containers"),
+                "restart_count": diagnostics.get("restart_count"),
+                "replicas": diagnostics.get("replicas"),
+                "ready_replicas": diagnostics.get("ready_replicas"),
+                "available_replicas": diagnostics.get("available_replicas"),
+                "unschedulable": diagnostics.get("unschedulable"),
+                "resource_identity": diagnostics.get("resource_identity"),
+            },
+        })
+
+    if isinstance(metrics, dict):
+        has_live_usage = bool(metrics.get("metrics_server_available"))
+        inventory.append({
+            "id": f"K8S-METRIC-{resource_id}",
+            "source_type": "metric",
+            "status": "collected" if has_live_usage else "unavailable",
+            "event_timestamp": metrics.get("observed_at") or collected_at,
+            "collection_timestamp": collected_at,
+            "payload": {
+                "provider": "kubernetes",
+                "metrics_source": metrics.get("metrics_source", "kubernetes_spec_status_only"),
+                "metrics_server_available": has_live_usage,
+                "reason": (
+                    None
+                    if has_live_usage
+                    else "metrics-server CPU/memory usage is not collected in this slice; only declared requests/limits and status counts are available."
+                ),
+                "cpu_percent": metrics.get("cpu_percent"),
+                "memory_usage_bytes": metrics.get("memory_usage_bytes"),
+                "memory_percent": metrics.get("memory_percent"),
+                "memory_limit_bytes": metrics.get("memory_limit_bytes"),
+                "restart_count": metrics.get("restart_count"),
+                "resource_requests": metrics.get("resource_requests"),
+                "resource_limits": metrics.get("resource_limits"),
+                "replicas": metrics.get("replicas"),
+                "ready_replicas": metrics.get("ready_replicas"),
+                "available_replicas": metrics.get("available_replicas"),
+            },
+        })
+
+    for idx, event in enumerate(events or []):
+        if not isinstance(event, dict):
+            continue
+        involved = event.get("involved_object") if isinstance(event.get("involved_object"), dict) else {}
+        evt_ts = event.get("last_seen") or event.get("last_timestamp") or event.get("first_seen") or collected_at
+        inventory.append({
+            "id": f"K8S-EVT-{idx + 1}",
+            "source_type": "kubernetes_event",
+            "status": "collected",
+            "event_timestamp": evt_ts,
+            "collection_timestamp": collected_at,
+            "payload": {
+                "provider": "kubernetes",
+                "namespace": event.get("namespace"),
+                "type": event.get("type"),
+                "reason": event.get("reason"),
+                "message": event.get("message"),
+                "message_truncated": bool(event.get("message_truncated")),
+                "count": event.get("count"),
+                "first_seen": event.get("first_seen"),
+                "last_seen": event.get("last_seen"),
+                "involved_kind": involved.get("kind"),
+                "involved_name": involved.get("name"),
+                "involved_object": involved,
+            },
+        })
+
+    return inventory
+
+
 class KubernetesProvider(InfrastructureProvider):
-    """Read-only Kubernetes REST API provider (GET-only, no cluster mutations)."""
+    """Read-only Kubernetes REST API provider (allowlisted GET-only, no mutations or Secrets)."""
 
     def __init__(self, http_client_factory=None):
         self.http_client_factory = http_client_factory
@@ -128,12 +537,25 @@ class KubernetesProvider(InfrastructureProvider):
         return "kubernetes"
 
     def capabilities(self):
+        # Intentionally excludes METRICS (metrics-server usage not collected),
+        # LOGS, and FOLLOWUP_EVIDENCE so evidence_coverage reports them truthfully.
         return (
             ProviderCapability.RESOURCE_INVENTORY.value,
             ProviderCapability.RESOURCE_LOOKUP.value,
             ProviderCapability.EVENTS.value,
             ProviderCapability.DIAGNOSTICS.value,
         )
+
+    def capability_details(self) -> dict[str, str]:
+        return {
+            ProviderCapability.RESOURCE_INVENTORY.value: "available",
+            ProviderCapability.RESOURCE_LOOKUP.value: "available",
+            ProviderCapability.DIAGNOSTICS.value: "available",
+            ProviderCapability.EVENTS.value: "available",
+            ProviderCapability.METRICS.value: "unavailable",
+            ProviderCapability.LOGS.value: "unavailable",
+            ProviderCapability.FOLLOWUP_EVIDENCE.value: "unavailable",
+        }
 
     def is_enabled(self) -> bool:
         return _truthy(os.getenv("KUBERNETES_ENABLED", "false"))
@@ -142,15 +564,42 @@ class KubernetesProvider(InfrastructureProvider):
         raw = os.getenv("KUBERNETES_NAMESPACE", "").strip()
         return _validate_namespace(raw) if raw else None
 
-    def _identity(self, resource_type: str, resource_id: str) -> ResourceIdentity:
-        return ResourceIdentity(
-            organization_id=os.getenv("ORGANIZATION_ID", "default"),
-            environment_id=os.getenv("ENVIRONMENT_ID", "local"),
+    def _identities(
+        self,
+        resource_type: str,
+        namespace: Optional[str],
+        resource_name: str,
+        uid: Optional[str],
+        labels: Optional[dict[str, Any]] = None,
+    ) -> tuple[ResourceIdentity, Any, bool]:
+        cluster_id = _resolve_cluster_id()
+        org = os.getenv("ORGANIZATION_ID", "default")
+        env = os.getenv("ENVIRONMENT_ID", "local")
+        display_name = f"{namespace}/{resource_name}" if namespace else resource_name
+        clean_uid = str(uid).strip() if isinstance(uid, str) and uid.strip() else None
+        native_id = clean_uid or display_name
+        uid_fallback = clean_uid is None
+
+        legacy = ResourceIdentity(
+            organization_id=org,
+            environment_id=env,
             provider=self.name(),
             resource_type=resource_type,
-            resource_id=resource_id,
-            cluster_id=os.getenv("KUBERNETES_CLUSTER_ID", "default").strip() or "default",
+            resource_id=native_id,
+            cluster_id=cluster_id,
         )
+        stable = build_stable_resource_identity(
+            provider=self.name(),
+            kind=resource_type,
+            native_id=native_id,
+            display_name=display_name,
+            labels=labels if isinstance(labels, dict) else None,
+            organization_id=org,
+            environment_id=env,
+            cluster_id=cluster_id,
+            namespace=namespace,
+        )
+        return legacy, stable, uid_fallback
 
     def _require_config(self) -> tuple[str, str]:
         if not self.is_enabled():
@@ -182,7 +631,15 @@ class KubernetesProvider(InfrastructureProvider):
         return api_server, token
 
     def _get_json(self, path: str, params: Optional[dict] = None, operation: str = "read") -> dict:
-        """Issue a strictly read-only HTTP GET request to the Kubernetes API server."""
+        """Issue a strictly read-only, allowlisted HTTP GET request."""
+        if not _is_allowed_read_path(path):
+            raise ProviderOperationError(
+                provider=self.name(),
+                operation=operation,
+                code="forbidden_read_path",
+                message="Requested Kubernetes API path is blocked by the read-only allowlist.",
+                status_code=403,
+            )
         api_server, token = self._require_config()
         url = f"{api_server}{path}"
         headers = {
@@ -254,6 +711,7 @@ class KubernetesProvider(InfrastructureProvider):
         return payload
 
     def status(self):
+        details = self.capability_details()
         if not self.is_enabled():
             return ProviderStatus(
                 provider=self.name(),
@@ -261,6 +719,7 @@ class KubernetesProvider(InfrastructureProvider):
                 enabled=False,
                 connected=False,
                 capabilities=self.capabilities(),
+                capability_details=details,
                 message="Kubernetes integration is disabled.",
             ).to_dict()
         try:
@@ -272,7 +731,8 @@ class KubernetesProvider(InfrastructureProvider):
                 enabled=True,
                 connected=True,
                 capabilities=self.capabilities(),
-                message=f"Connected to Kubernetes API ({git_version}).",
+                capability_details=details,
+                message=f"Connected to Kubernetes API ({git_version}). metrics-server usage not collected.",
             ).to_dict()
         except ProviderOperationError as exc:
             state_map = {
@@ -286,158 +746,330 @@ class KubernetesProvider(InfrastructureProvider):
                 enabled=True,
                 connected=False,
                 capabilities=self.capabilities(),
+                capability_details=details,
                 error=exc.code,
                 message=str(exc),
             ).to_dict()
 
-    def list_pods(self, namespace: Optional[str] = None, limit: int = 100) -> list[dict]:
-        ns = _validate_namespace(namespace) if namespace is not None else self._default_namespace()
-        bounded = _bound_limit(limit)
-        path = (
-            f"/api/v1/namespaces/{quote(ns, safe='')}/pods"
-            if ns
-            else "/api/v1/pods"
-        )
-        data = self._get_json(path, params={"limit": bounded}, operation="list_pods")
-        pods = []
-        for item in (data.get("items") or [])[:bounded]:
-            if not isinstance(item, dict):
-                continue
-            meta = item.get("metadata") or {}
-            spec = item.get("spec") or {}
-            status = item.get("status") or {}
-            container_statuses = status.get("containerStatuses") or []
-            ready_count = sum(1 for cs in container_statuses if isinstance(cs, dict) and cs.get("ready"))
-            restart_count = sum(
-                int(cs.get("restartCount") or 0)
-                for cs in container_statuses
-                if isinstance(cs, dict)
-            )
-            conditions = [
-                {
-                    "type": str(cond.get("type") or ""),
-                    "status": str(cond.get("status") or ""),
-                    "reason": cond.get("reason"),
-                }
-                for cond in (status.get("conditions") or [])
-                if isinstance(cond, dict)
-            ]
-            pod_ns = str(meta.get("namespace") or ns or "default")
-            pod_name = str(meta.get("name") or "")
-            pods.append({
+    def _normalize_pod_item(self, item: dict[str, Any], default_ns: Optional[str] = None) -> dict[str, Any]:
+        meta = item.get("metadata") or {}
+        spec = item.get("spec") or {}
+        status = item.get("status") or {}
+        raw_statuses = status.get("containerStatuses") or []
+        container_statuses = _extract_container_statuses(raw_statuses)
+        ready_count = sum(1 for cs in container_statuses if cs["ready"])
+        total_containers = len(container_statuses) or len(spec.get("containers") or [])
+        restart_count = sum(cs["restart_count"] for cs in container_statuses)
+        conditions = _extract_conditions(status.get("conditions"))
+        phase = str(status.get("phase") or "Unknown")
+        health_status = _pod_health_status(phase, ready_count, total_containers, conditions, container_statuses)
+        resources = _aggregate_container_resources(spec.get("containers") or [])
+
+        pod_ns = str(meta.get("namespace") or default_ns or "default")
+        pod_name = str(meta.get("name") or "")
+        labels = meta.get("labels") if isinstance(meta.get("labels"), dict) else None
+        legacy, stable, uid_fallback = self._identities("pod", pod_ns, pod_name, meta.get("uid"), labels)
+
+        return {
+            "record": {
+                "provider": self.name(),
+                "cluster_id": stable.cluster_id,
                 "namespace": pod_ns,
                 "name": pod_name,
-                "uid": meta.get("uid"),
+                "uid": None if uid_fallback else legacy.resource_id,
+                "uid_fallback": uid_fallback,
                 "node_name": spec.get("nodeName"),
-                "phase": status.get("phase") or "Unknown",
+                "phase": phase,
+                "health_status": health_status,
                 "ready_containers": ready_count,
-                "total_containers": len(container_statuses) or len(spec.get("containers") or []),
+                "total_containers": total_containers,
                 "restart_count": restart_count,
                 "start_time": status.get("startTime"),
                 "conditions": conditions,
-            })
-        return pods
+                "container_statuses": container_statuses,
+                "resource_requests": resources["requests"],
+                "resource_limits": resources["limits"],
+                "stable_key": stable.stable_key,
+                "identity_basis": stable.identity_basis,
+                "resource_identity": stable.to_dict(),
+            },
+            "legacy": legacy,
+            "stable": stable,
+            "status_value": phase.lower(),
+            "observed_at": status.get("startTime"),
+        }
+
+    def _normalize_deployment_item(self, item: dict[str, Any], default_ns: Optional[str] = None) -> dict[str, Any]:
+        meta = item.get("metadata") or {}
+        spec = item.get("spec") or {}
+        status = item.get("status") or {}
+        desired = int(spec.get("replicas") or 0)
+        ready = int(status.get("readyReplicas") or 0)
+        available = int(status.get("availableReplicas") or 0)
+        updated = int(status.get("updatedReplicas") or 0)
+        dep_status, health_status = _deployment_status_and_health(desired, ready, available)
+        conditions = _extract_conditions(status.get("conditions"))
+
+        dep_ns = str(meta.get("namespace") or default_ns or "default")
+        dep_name = str(meta.get("name") or "")
+        labels = meta.get("labels") if isinstance(meta.get("labels"), dict) else None
+        legacy, stable, uid_fallback = self._identities("deployment", dep_ns, dep_name, meta.get("uid"), labels)
+
+        return {
+            "record": {
+                "provider": self.name(),
+                "cluster_id": stable.cluster_id,
+                "namespace": dep_ns,
+                "name": dep_name,
+                "uid": None if uid_fallback else legacy.resource_id,
+                "uid_fallback": uid_fallback,
+                "replicas": desired,
+                "ready_replicas": ready,
+                "available_replicas": available,
+                "updated_replicas": updated,
+                "status": dep_status,
+                "health_status": health_status,
+                "conditions": conditions,
+                "created_at": meta.get("creationTimestamp"),
+                "stable_key": stable.stable_key,
+                "identity_basis": stable.identity_basis,
+                "resource_identity": stable.to_dict(),
+            },
+            "legacy": legacy,
+            "stable": stable,
+            "status_value": dep_status,
+            "observed_at": meta.get("creationTimestamp"),
+        }
+
+    def _normalize_node_item(self, item: dict[str, Any]) -> dict[str, Any]:
+        meta = item.get("metadata") or {}
+        spec = item.get("spec") or {}
+        status = item.get("status") or {}
+        node_info = status.get("nodeInfo") or {}
+        conditions = _extract_conditions(status.get("conditions"))
+        ready_status = next(
+            (str(cond["status"] or "Unknown") for cond in conditions if cond["type"] == "Ready"),
+            "Unknown",
+        )
+        unschedulable = bool(spec.get("unschedulable", False))
+        node_status, health_status = _node_status_and_health(ready_status, unschedulable)
+        allocatable = status.get("allocatable") if isinstance(status.get("allocatable"), dict) else {}
+        capacity = status.get("capacity") if isinstance(status.get("capacity"), dict) else {}
+
+        node_name = str(meta.get("name") or "")
+        labels = meta.get("labels") if isinstance(meta.get("labels"), dict) else None
+        legacy, stable, uid_fallback = self._identities("node", None, node_name, meta.get("uid"), labels)
+
+        return {
+            "record": {
+                "provider": self.name(),
+                "cluster_id": stable.cluster_id,
+                "name": node_name,
+                "uid": None if uid_fallback else legacy.resource_id,
+                "uid_fallback": uid_fallback,
+                "ready_status": ready_status,
+                "status": node_status,
+                "health_status": health_status,
+                "unschedulable": unschedulable,
+                "kubelet_version": node_info.get("kubeletVersion"),
+                "os_image": node_info.get("osImage"),
+                "architecture": node_info.get("architecture"),
+                "conditions": conditions,
+                "allocatable": {
+                    "cpu_millicores": _parse_cpu_millicores(allocatable.get("cpu")),
+                    "memory_bytes": _parse_memory_bytes(allocatable.get("memory")),
+                },
+                "capacity": {
+                    "cpu_millicores": _parse_cpu_millicores(capacity.get("cpu")),
+                    "memory_bytes": _parse_memory_bytes(capacity.get("memory")),
+                },
+                "created_at": meta.get("creationTimestamp"),
+                "stable_key": stable.stable_key,
+                "identity_basis": stable.identity_basis,
+                "resource_identity": stable.to_dict(),
+            },
+            "legacy": legacy,
+            "stable": stable,
+            "status_value": node_status,
+            "observed_at": meta.get("creationTimestamp"),
+        }
+
+    def list_pods(self, namespace: Optional[str] = None, limit: int = 100) -> list[dict]:
+        ns = _validate_namespace(namespace) if namespace is not None else self._default_namespace()
+        bounded = _bound_limit(limit)
+        path = f"/api/v1/namespaces/{quote(ns, safe='')}/pods" if ns else "/api/v1/pods"
+        data = self._get_json(path, params={"limit": bounded}, operation="list_pods")
+        return [
+            self._normalize_pod_item(item, default_ns=ns)["record"]
+            for item in (data.get("items") or [])[:bounded]
+            if isinstance(item, dict)
+        ]
 
     def list_deployments(self, namespace: Optional[str] = None, limit: int = 100) -> list[dict]:
         ns = _validate_namespace(namespace) if namespace is not None else self._default_namespace()
         bounded = _bound_limit(limit)
-        path = (
-            f"/apis/apps/v1/namespaces/{quote(ns, safe='')}/deployments"
-            if ns
-            else "/apis/apps/v1/deployments"
-        )
+        path = f"/apis/apps/v1/namespaces/{quote(ns, safe='')}/deployments" if ns else "/apis/apps/v1/deployments"
         data = self._get_json(path, params={"limit": bounded}, operation="list_deployments")
-        deployments = []
-        for item in (data.get("items") or [])[:bounded]:
-            if not isinstance(item, dict):
-                continue
-            meta = item.get("metadata") or {}
-            spec = item.get("spec") or {}
-            status = item.get("status") or {}
-            deployments.append({
-                "namespace": str(meta.get("namespace") or ns or "default"),
-                "name": str(meta.get("name") or ""),
-                "uid": meta.get("uid"),
-                "replicas": int(spec.get("replicas") or 0),
-                "ready_replicas": int(status.get("readyReplicas") or 0),
-                "available_replicas": int(status.get("availableReplicas") or 0),
-                "updated_replicas": int(status.get("updatedReplicas") or 0),
-                "created_at": meta.get("creationTimestamp"),
-            })
-        return deployments
+        return [
+            self._normalize_deployment_item(item, default_ns=ns)["record"]
+            for item in (data.get("items") or [])[:bounded]
+            if isinstance(item, dict)
+        ]
 
     def list_nodes(self, limit: int = 100) -> list[dict]:
         bounded = _bound_limit(limit)
         data = self._get_json("/api/v1/nodes", params={"limit": bounded}, operation="list_nodes")
-        nodes = []
-        for item in (data.get("items") or [])[:bounded]:
-            if not isinstance(item, dict):
-                continue
-            meta = item.get("metadata") or {}
-            spec = item.get("spec") or {}
-            status = item.get("status") or {}
-            node_info = status.get("nodeInfo") or {}
-            conditions = status.get("conditions") or []
-            ready_status = next(
-                (
-                    str(cond.get("status") or "Unknown")
-                    for cond in conditions
-                    if isinstance(cond, dict) and cond.get("type") == "Ready"
-                ),
-                "Unknown",
-            )
-            nodes.append({
-                "name": str(meta.get("name") or ""),
-                "uid": meta.get("uid"),
-                "ready_status": ready_status,
-                "unschedulable": bool(spec.get("unschedulable", False)),
-                "kubelet_version": node_info.get("kubeletVersion"),
-                "os_image": node_info.get("osImage"),
-                "architecture": node_info.get("architecture"),
-                "created_at": meta.get("creationTimestamp"),
-            })
-        return nodes
+        return [
+            self._normalize_node_item(item)["record"]
+            for item in (data.get("items") or [])[:bounded]
+            if isinstance(item, dict)
+        ]
 
-    def get_events(self, resource_id: Optional[str] = None, window=None, namespace: Optional[str] = None, limit: int = 100) -> list[dict]:
+    def _fetch_normalized(self, resource_id: str, operation: str) -> dict[str, Any]:
+        kind, ns, name = _parse_resource_ref(resource_id, self._default_namespace())
+        if kind == "pod":
+            path = f"/api/v1/namespaces/{quote(ns or 'default', safe='')}/pods/{quote(name, safe='')}"
+            item = self._get_json(path, operation=operation)
+            return self._normalize_pod_item(item, default_ns=ns)
+        if kind == "deployment":
+            path = f"/apis/apps/v1/namespaces/{quote(ns or 'default', safe='')}/deployments/{quote(name, safe='')}"
+            item = self._get_json(path, operation=operation)
+            return self._normalize_deployment_item(item, default_ns=ns)
+        path = f"/api/v1/nodes/{quote(name, safe='')}"
+        item = self._get_json(path, operation=operation)
+        return self._normalize_node_item(item)
+
+    def _to_provider_resource(self, normalized: dict[str, Any]) -> dict[str, Any]:
+        rec = normalized["record"]
+        stable = normalized["stable"]
+        kind = stable.kind
+        if kind == "pod":
+            metadata = {
+                "cluster_id": rec["cluster_id"],
+                "namespace": rec["namespace"],
+                "uid": rec["uid"],
+                "uid_fallback": rec["uid_fallback"],
+                "node_name": rec["node_name"],
+                "phase": rec["phase"],
+                "health_status": rec["health_status"],
+                "ready_containers": rec["ready_containers"],
+                "total_containers": rec["total_containers"],
+                "restart_count": rec["restart_count"],
+                "conditions": rec["conditions"],
+                "resource_requests": rec["resource_requests"],
+                "resource_limits": rec["resource_limits"],
+            }
+        elif kind == "deployment":
+            metadata = {
+                "cluster_id": rec["cluster_id"],
+                "namespace": rec["namespace"],
+                "uid": rec["uid"],
+                "uid_fallback": rec["uid_fallback"],
+                "replicas": rec["replicas"],
+                "ready_replicas": rec["ready_replicas"],
+                "available_replicas": rec["available_replicas"],
+                "updated_replicas": rec["updated_replicas"],
+                "health_status": rec["health_status"],
+                "conditions": rec["conditions"],
+            }
+        else:
+            metadata = {
+                "cluster_id": rec["cluster_id"],
+                "uid": rec["uid"],
+                "uid_fallback": rec["uid_fallback"],
+                "ready_status": rec["ready_status"],
+                "health_status": rec["health_status"],
+                "unschedulable": rec["unschedulable"],
+                "kubelet_version": rec["kubelet_version"],
+                "architecture": rec["architecture"],
+                "conditions": rec["conditions"],
+            }
+        return ProviderResource(
+            identity=normalized["legacy"],
+            name=stable.display_name,
+            status=normalized["status_value"],
+            observed_at=normalized["observed_at"],
+            metadata=metadata,
+            stable_identity=stable,
+        ).to_dict()
+
+    def get_events(
+        self,
+        resource_id: Optional[str] = None,
+        window=None,
+        namespace: Optional[str] = None,
+        limit: int = 100,
+    ) -> list[dict]:
         ns = _validate_namespace(namespace) if namespace is not None else self._default_namespace()
         bounded = _bound_limit(limit)
-        params = {"limit": bounded}
+        since_dt = until_dt = None
+        if isinstance(window, dict):
+            if isinstance(window.get("limit"), int):
+                bounded = _bound_limit(window["limit"])
+            since_dt = _parse_timestamp(window.get("since"))
+            until_dt = _parse_timestamp(window.get("until"))
+
+        params: dict[str, Any] = {"limit": bounded}
         if resource_id:
-            if "/" in resource_id:
+            if ":" in resource_id:
+                kind, ref_ns, clean_name = _parse_resource_ref(resource_id, ns)
+                if kind != "node":
+                    ns = ref_ns
+            elif "/" in resource_id:
                 rid_ns, rid_name = resource_id.split("/", 1)
                 ns = _validate_namespace(rid_ns)
                 clean_name = _validate_name(rid_name, "event target")
             else:
                 clean_name = _validate_name(resource_id, "event target")
             params["fieldSelector"] = f"involvedObject.name={clean_name}"
-        path = (
-            f"/api/v1/namespaces/{quote(ns, safe='')}/events"
-            if ns
-            else "/api/v1/events"
-        )
+
+        path = f"/api/v1/namespaces/{quote(ns, safe='')}/events" if ns else "/api/v1/events"
         data = self._get_json(path, params=params, operation="get_events")
+        cluster_id = _resolve_cluster_id()
         events = []
-        for item in (data.get("items") or [])[:bounded]:
+        for item in data.get("items") or []:
             if not isinstance(item, dict):
                 continue
             meta = item.get("metadata") or {}
             involved = item.get("involvedObject") or {}
+            series = item.get("series") if isinstance(item.get("series"), dict) else {}
+            first_seen = item.get("firstTimestamp") or item.get("eventTime") or meta.get("creationTimestamp")
+            last_seen = (
+                item.get("lastTimestamp")
+                or series.get("lastObservedTime")
+                or item.get("eventTime")
+                or meta.get("creationTimestamp")
+            )
+            event_dt = _parse_timestamp(last_seen) or _parse_timestamp(first_seen)
+            if since_dt is not None and event_dt is not None and event_dt < since_dt:
+                continue
+            if until_dt is not None and event_dt is not None and event_dt > until_dt:
+                continue
             raw_message = str(item.get("message") or "")
+            safe_message, message_truncated = _safe_redact_and_truncate(raw_message)
             events.append({
+                "provider": self.name(),
+                "cluster_id": cluster_id,
                 "namespace": str(meta.get("namespace") or ns or "default"),
                 "name": str(meta.get("name") or ""),
                 "type": str(item.get("type") or "Normal"),
                 "reason": str(item.get("reason") or ""),
-                "message": redact_log_secrets(raw_message[:500]),
+                "message": safe_message,
+                "message_truncated": message_truncated,
                 "count": int(item.get("count") or 1),
+                "first_seen": first_seen,
+                "last_seen": last_seen,
                 "first_timestamp": item.get("firstTimestamp"),
                 "last_timestamp": item.get("lastTimestamp") or item.get("eventTime"),
                 "involved_object": {
                     "kind": involved.get("kind"),
                     "name": involved.get("name"),
                     "namespace": involved.get("namespace"),
+                    "uid": involved.get("uid"),
                 },
             })
+            if len(events) >= bounded:
+                break
         return events
 
     def list_resources(self, scope=None):
@@ -457,11 +1089,10 @@ class KubernetesProvider(InfrastructureProvider):
             limit = _bound_limit(scope.get("limit"))
             req_types = scope.get("resource_types")
             if req_types is not None:
-                allowed_types = {"pod", "deployment", "node"}
                 if (
                     not isinstance(req_types, list)
                     or not req_types
-                    or any(t not in allowed_types for t in req_types)
+                    or any(t not in _ALLOWED_RESOURCE_KINDS for t in req_types)
                 ):
                     raise ValueError(
                         "scope.resource_types must contain only pod, deployment, or node"
@@ -470,95 +1101,132 @@ class KubernetesProvider(InfrastructureProvider):
 
         resources = []
         if "pod" in resource_types:
-            for pod in self.list_pods(namespace=namespace, limit=limit):
-                rid = pod["uid"] or f"{pod['namespace']}/{pod['name']}"
-                resources.append(
-                    ProviderResource(
-                        identity=self._identity("pod", str(rid)),
-                        name=f"{pod['namespace']}/{pod['name']}",
-                        status=str(pod["phase"]).lower(),
-                        observed_at=pod["start_time"],
-                        metadata={
-                            "namespace": pod["namespace"],
-                            "node_name": pod["node_name"],
-                            "ready_containers": pod["ready_containers"],
-                            "total_containers": pod["total_containers"],
-                            "restart_count": pod["restart_count"],
-                        },
-                    ).to_dict()
-                )
+            ns = _validate_namespace(namespace) if namespace is not None else self._default_namespace()
+            path = f"/api/v1/namespaces/{quote(ns, safe='')}/pods" if ns else "/api/v1/pods"
+            data = self._get_json(path, params={"limit": limit}, operation="list_pods")
+            for item in (data.get("items") or [])[:limit]:
+                if isinstance(item, dict):
+                    resources.append(self._to_provider_resource(self._normalize_pod_item(item, default_ns=ns)))
         if "deployment" in resource_types:
-            for dep in self.list_deployments(namespace=namespace, limit=limit):
-                rid = dep["uid"] or f"{dep['namespace']}/{dep['name']}"
-                dep_status = (
-                    "ready"
-                    if dep["replicas"] > 0 and dep["ready_replicas"] >= dep["replicas"]
-                    else "degraded"
-                    if dep["replicas"] > 0
-                    else "scaled_to_zero"
-                )
-                resources.append(
-                    ProviderResource(
-                        identity=self._identity("deployment", str(rid)),
-                        name=f"{dep['namespace']}/{dep['name']}",
-                        status=dep_status,
-                        observed_at=dep["created_at"],
-                        metadata={
-                            "namespace": dep["namespace"],
-                            "replicas": dep["replicas"],
-                            "ready_replicas": dep["ready_replicas"],
-                            "available_replicas": dep["available_replicas"],
-                        },
-                    ).to_dict()
-                )
+            ns = _validate_namespace(namespace) if namespace is not None else self._default_namespace()
+            path = f"/apis/apps/v1/namespaces/{quote(ns, safe='')}/deployments" if ns else "/apis/apps/v1/deployments"
+            data = self._get_json(path, params={"limit": limit}, operation="list_deployments")
+            for item in (data.get("items") or [])[:limit]:
+                if isinstance(item, dict):
+                    resources.append(self._to_provider_resource(self._normalize_deployment_item(item, default_ns=ns)))
         if "node" in resource_types:
-            for node in self.list_nodes(limit=limit):
-                rid = node["uid"] or node["name"]
-                node_status = (
-                    "ready"
-                    if node["ready_status"] == "True"
-                    else "not_ready"
-                    if node["ready_status"] == "False"
-                    else "unknown"
-                )
-                resources.append(
-                    ProviderResource(
-                        identity=self._identity("node", str(rid)),
-                        name=node["name"],
-                        status=node_status,
-                        observed_at=node["created_at"],
-                        metadata={
-                            "unschedulable": node["unschedulable"],
-                            "kubelet_version": node["kubelet_version"],
-                            "architecture": node["architecture"],
-                        },
-                    ).to_dict()
-                )
+            data = self._get_json("/api/v1/nodes", params={"limit": limit}, operation="list_nodes")
+            for item in (data.get("items") or [])[:limit]:
+                if isinstance(item, dict):
+                    resources.append(self._to_provider_resource(self._normalize_node_item(item)))
         return resources
 
     def get_resource(self, resource_id: str):
-        if "/" in resource_id:
-            ns_part, name_part = resource_id.split("/", 1)
-            ns = _validate_namespace(ns_part)
-            pod_name = _validate_name(name_part, "pod")
+        return self._to_provider_resource(self._fetch_normalized(resource_id, operation="get_resource"))
+
+    def collect_diagnostics(self, resource_id: str):
+        normalized = self._fetch_normalized(resource_id, operation="collect_diagnostics")
+        rec = normalized["record"]
+        stable = normalized["stable"]
+        kind = stable.kind
+        snapshot: dict[str, Any] = {
+            "provider": self.name(),
+            "kind": kind,
+            "resource_type": kind,
+            "id": stable.native_id,
+            "name": stable.display_name,
+            "namespace": stable.namespace,
+            "cluster_id": stable.cluster_id,
+            "status": normalized["status_value"],
+            "health_status": rec["health_status"],
+            "conditions": rec["conditions"],
+            "observed_at": normalized["observed_at"],
+            "resource_identity": stable.to_dict(),
+            "limitations": [
+                "Container environment variables, Secrets, and pod logs are not collected.",
+            ],
+        }
+        if kind == "pod":
+            snapshot.update({
+                "phase": rec["phase"],
+                "running": rec["phase"] == "Running",
+                "ready_containers": rec["ready_containers"],
+                "total_containers": rec["total_containers"],
+                "restart_count": rec["restart_count"],
+                "node_name": rec["node_name"],
+                "container_statuses": rec["container_statuses"],
+                "resource_requests": rec["resource_requests"],
+                "resource_limits": rec["resource_limits"],
+            })
+        elif kind == "deployment":
+            snapshot.update({
+                "running": rec["available_replicas"] > 0,
+                "replicas": rec["replicas"],
+                "ready_replicas": rec["ready_replicas"],
+                "available_replicas": rec["available_replicas"],
+                "updated_replicas": rec["updated_replicas"],
+            })
         else:
-            ns = self._default_namespace() or "default"
-            pod_name = _validate_name(resource_id, "pod")
-        item = self._get_json(
-            f"/api/v1/namespaces/{quote(ns, safe='')}/pods/{quote(pod_name, safe='')}",
-            operation="get_resource",
-        )
-        meta = item.get("metadata") or {}
-        spec = item.get("spec") or {}
-        status = item.get("status") or {}
-        rid = str(meta.get("uid") or f"{ns}/{pod_name}")
-        return ProviderResource(
-            identity=self._identity("pod", rid),
-            name=f"{ns}/{pod_name}",
-            status=str(status.get("phase") or "Unknown").lower(),
-            observed_at=status.get("startTime"),
-            metadata={
-                "namespace": ns,
-                "node_name": spec.get("nodeName"),
-            },
-        ).to_dict()
+            snapshot.update({
+                "running": rec["ready_status"] == "True",
+                "ready_status": rec["ready_status"],
+                "unschedulable": rec["unschedulable"],
+                "kubelet_version": rec["kubelet_version"],
+                "os_image": rec["os_image"],
+                "architecture": rec["architecture"],
+            })
+        return snapshot
+
+    def get_metrics(self, resource_id: str, window=None):
+        """Return honestly available declared/status quantities only.
+
+        Never fabricates live CPU/memory usage. `metrics-server` usage is not
+        collected in this slice, so `cpu_percent`, `memory_usage_bytes`, and
+        `memory_percent` are always `None` and `availability` is `"partial"`.
+        """
+        normalized = self._fetch_normalized(resource_id, operation="get_metrics")
+        rec = normalized["record"]
+        stable = normalized["stable"]
+        kind = stable.kind
+        snapshot: dict[str, Any] = {
+            "provider": self.name(),
+            "kind": kind,
+            "id": stable.native_id,
+            "name": stable.display_name,
+            "namespace": stable.namespace,
+            "cluster_id": stable.cluster_id,
+            "metrics_source": "kubernetes_spec_status_only",
+            "metrics_server_available": False,
+            "availability": "partial",
+            "cpu_percent": None,
+            "memory_usage_bytes": None,
+            "memory_percent": None,
+            "observed_at": normalized["observed_at"],
+            "resource_identity": stable.to_dict(),
+            "limitations": [
+                "metrics-server CPU/memory usage is not collected in this slice; only declared requests/limits and status counts are returned.",
+            ],
+        }
+        if kind == "pod":
+            snapshot.update({
+                "memory_limit_bytes": rec["resource_limits"]["memory_bytes"],
+                "resource_requests": rec["resource_requests"],
+                "resource_limits": rec["resource_limits"],
+                "restart_count": rec["restart_count"],
+                "ready_containers": rec["ready_containers"],
+                "total_containers": rec["total_containers"],
+            })
+        elif kind == "deployment":
+            snapshot.update({
+                "replicas": rec["replicas"],
+                "ready_replicas": rec["ready_replicas"],
+                "available_replicas": rec["available_replicas"],
+                "updated_replicas": rec["updated_replicas"],
+            })
+        else:
+            snapshot.update({
+                "memory_limit_bytes": rec["allocatable"]["memory_bytes"],
+                "allocatable": rec["allocatable"],
+                "capacity": rec["capacity"],
+            })
+        return snapshot

@@ -1018,6 +1018,66 @@ def kubernetes_events(
     }
 
 
+@app.get("/providers/kubernetes/resources")
+def kubernetes_resources(
+    namespace: Optional[str] = Query(default=None, max_length=63),
+    resource_types: Optional[str] = Query(
+        default="pod",
+        max_length=64,
+        description="Comma-separated kinds: pod,deployment,node",
+    ),
+    limit: int = Query(default=100, ge=1, le=200),
+):
+    """List normalized Kubernetes resources with stable identities (read-only)."""
+    types_list = [part.strip() for part in (resource_types or "pod").split(",") if part.strip()]
+    scope = {"limit": limit, "resource_types": types_list or ["pod"]}
+    if namespace:
+        scope["namespace"] = namespace
+
+    def _run():
+        try:
+            return kubernetes_provider.list_resources(scope=scope)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    return {
+        "provider": "kubernetes",
+        "read_only": True,
+        "capabilities": list(kubernetes_provider.capabilities()),
+        "capability_details": kubernetes_provider.capability_details(),
+        "resources": _call_kubernetes(_run),
+    }
+
+
+@app.get("/providers/kubernetes/diagnostics")
+def kubernetes_diagnostics(
+    resource_id: str = Query(..., min_length=1, max_length=320),
+):
+    """Collect normalized read-only diagnostics for a Kubernetes resource."""
+    return {
+        "provider": "kubernetes",
+        "read_only": True,
+        "diagnostics": _call_kubernetes(
+            lambda: kubernetes_provider.collect_diagnostics(resource_id)
+        ),
+    }
+
+
+@app.get("/providers/kubernetes/metrics")
+def kubernetes_metrics(
+    resource_id: str = Query(..., min_length=1, max_length=320),
+):
+    """Return honest partial Kubernetes spec/status metrics (no metrics-server usage)."""
+    return {
+        "provider": "kubernetes",
+        "read_only": True,
+        "metrics_server_available": False,
+        "metrics": _call_kubernetes(
+            lambda: kubernetes_provider.get_metrics(resource_id)
+        ),
+    }
+
+
 @app.get("/remediation/status")
 def remediation_status():
     disabled = os.getenv("REMEDIATION_DISABLED", "true").strip().lower() in (

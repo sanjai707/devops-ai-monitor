@@ -42,12 +42,46 @@ Pre-9A SQLite rows in `incidents` and `investigations` are enriched additively
 at read time (`provider: "docker"`, `resource_identity`) with no schema migration
 (`PRAGMA user_version` stays `9`).
 
-**Deliberately not yet built:** live Kubernetes normalized metrics/events/logs
-collection and AWS connector implementation (Kubernetes remains default-off
-read-only REST; AWS remains a disabled placeholder). **Residual limits:**
-single-node SQLite persistence, shared API key without RBAC/OIDC, no cross-provider
-incident correlation yet, and Docker `name_fallback` cannot distinguish a
-recreated unnamed/unlabeled container whose name was reused by an unrelated workload.
+## Kubernetes normalised slice (Phase 9B)
+
+`KubernetesProvider` (`providers/kubernetes_provider.py`) implements the Phase 9A
+`InfrastructureProvider` contract as a default-disabled, strictly read-only slice:
+
+- **Read-only enforcement:** `_get_json` enforces an exact HTTP `GET` path allowlist
+  (`/version`, pods, deployments, nodes, events) and blocks `/secrets`, `/configmaps`,
+  `/exec`, `/portforward`, `/log`, and any unknown endpoint. Container `env`,
+  `envFrom`, `imagePullSecrets`, and `metadata.annotations` are never collected.
+  Configuration uses env vars (`KUBERNETES_ENABLED`, `KUBERNETES_API_SERVER`,
+  `KUBERNETES_BEARER_TOKEN`/`KUBERNETES_BEARER_TOKEN_FILE`, `KUBERNETES_VERIFY_TLS`,
+  `KUBERNETES_CLUSTER_ID` or `KUBERNETES_CONTEXT`, `KUBERNETES_NAMESPACE`);
+  kubeconfig files are never read.
+- **Identity:** `StableResourceIdentity` scopes by `organization_id`,
+  `environment_id`, `provider="kubernetes"`, `cluster_id`, `namespace` (for
+  namespaced kinds), and `kind`. Uses object `uid` as `native_id` when present,
+  with deterministic `{namespace}/{name}` (or `{name}` for nodes) fallback
+  (`uid_fallback=true`). App labels include `resource_name` so scaled peer pods
+  never silently merge.
+- **Capability honesty:** Declares `resource_inventory`, `resource_lookup`,
+  `diagnostics`, and `events` only. Intentionally omits `metrics`
+  (`metrics-server` CPU/memory usage is NOT collected), `logs`, and
+  `followup_evidence`. `get_metrics` returns declared requests/limits, restart
+  counts, replica counts, and node allocatable/capacity with `cpu_percent`,
+  `memory_usage_bytes`, and `memory_percent` set to `null`.
+- **Evidence coverage:** `build_kubernetes_evidence_inventory` emits
+  `inspection`, `kubernetes_event`, and an explicit `unavailable` `metric`
+  entry; `build_evidence_coverage(..., provider="kubernetes")` marks
+  `docker_event` as `not_applicable` and `metric`/`log` as `not_supported` when
+  omitted from `provider_capabilities`.
+- **API routes:** `GET /providers/kubernetes/{pods,deployments,nodes,events,resources,diagnostics,metrics}`
+  (protected by `API_KEY` middleware; return `503` when disabled).
+
+**Deliberately not yet built:** real-cluster validation, `metrics-server` live
+CPU/memory usage collection, Kubernetes pod log collection, follow-up evidence
+integration, and AWS connector implementation (AWS remains a disabled
+placeholder). **Residual limits:** single-node SQLite persistence, shared API
+key without RBAC/OIDC, no cross-provider incident correlation yet, and Docker
+`name_fallback` cannot distinguish a recreated unnamed/unlabeled container whose
+name was reused by an unrelated workload.
 
 ## Baseline state
 
