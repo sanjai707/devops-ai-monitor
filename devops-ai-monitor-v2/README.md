@@ -1,6 +1,11 @@
-# DevOps AI Monitor v0.4
+# DevOps AI Monitor v2 (Application Guide)
 
-Read-only Docker monitoring with local Ollama analysis.
+> For the project overview, architecture diagram, **sample/demo** screenshots, security summary, and honest limits, see the root [`README.md`](../README.md). This file focuses on local operation, API usage, env-var reference, and developer verification.
+
+Read-only Docker monitoring (plus optional default-off read-only Kubernetes provider) with local Ollama analysis.
+
+![Operations overview dark mode using sample demo data](../docs/assets/overview-dark.png)
+*Sample/demo data rendered in Playwright — not live production telemetry.*
 
 ## What's new
 - Added a responsive React/Vite NOC dashboard at `http://127.0.0.1:3000`.
@@ -309,9 +314,11 @@ docker compose ps
 ```
 
 ## Security
-- Full architecture, env-var reference, and setup guide live in the repository root [`README.md`](../README.md) and [`SECURITY.md`](../SECURITY.md).
+- Full architecture, env-var reference, and setup guide live in the repository root [`README.md`](../README.md) and [`docs/SECURITY.md`](docs/SECURITY.md).
 - API and dashboard bind to `127.0.0.1` by default.
 - Docker Engine access is routed through a read-only `docker-socket-proxy` on an internal-only Docker network (`POST=0`, mutating endpoints blocked).
+- Kubernetes integration is disabled by default (`KUBERNETES_ENABLED=false`), enforces a strict HTTP `GET` allowlist, and keeps `metrics-server` `PodMetrics` (`KUBERNETES_METRICS_ENABLED=false`) and bounded redacted pod logs (`KUBERNETES_LOGS_ENABLED=false`) opt-in behind separate namespace-scoped read-only Roles.
 - When `API_KEY` is configured, all endpoints except `/health`, `/ready`, and CORS `OPTIONS` require `X-API-Key` verified with constant-time comparison. `APP_ENV=production` fails closed without `API_KEY`.
-- `GET /containers/{container_id}/logs` validates `container_id`, caps `tail` at 300 lines / 20 KB, and applies pattern-based secret redaction.
+- In-memory sliding-window rate limiting (`RATE_LIMIT_ENABLED=true`) and persistent SQLite `security_audit_events` (`GET /audit/security`) are built in.
+- `GET /containers/{container_id}/logs` (and opt-in `GET /providers/kubernetes/logs`) caps `tail` at 300 lines / 20 KB and applies pattern-based secret redaction.
 - Secret redaction is pattern-based rather than exhaustive. Treat AI output as a hypothesis requiring human approval for remediation.
