@@ -2,7 +2,7 @@
 
 Read-only Docker container monitoring, SQLite incident management, and evidence-grounded investigation powered by a local Ollama model (`qwen2.5:3b`).
 
-> **Scope honesty:** This repository provides a working **Docker Engine** monitoring and local AI analysis platform, plus an optional **default-off read-only Kubernetes provider slice (Phase 9B)** implementing the Phase 9A contract (stable resource identity, pods/deployments/nodes, health mapping, normalised diagnostics, declared-only spec/status metrics, and redacted/bounded events). On **2026-12-31 (Phase 9C)**, it was **validated against a disposable single-node `k3d` (`v5.8.3`) cluster** in GitHub Actions (namespace-scoped read-only RBAC for `pods`/`events`, run #1 on `4307dec`, `metrics-server` disabled) via `devops-ai-monitor-v2/scripts/validate_k8s_live.py`. **`metrics-server` live CPU/memory usage, pod logs, AWS/EKS, and production clusters remain uncollected / unverified.** AWS remains a disabled placeholder (`unconfigured` status only), and there is no built-in user login, RBAC, MFA, or TLS termination.
+> **Scope honesty:** This repository provides a working **Docker Engine** monitoring and local AI analysis platform, plus an optional **default-off read-only Kubernetes provider slice (Phases 9B–9D)** implementing the Phase 9A contract (stable resource identity, pods/deployments/nodes, health mapping, normalised diagnostics, redacted/bounded events, opt-in `metrics-server` `PodMetrics`, and opt-in bounded redacted pod logs). On **2026-12-31**, it was **validated against a disposable single-node `k3d` (`v5.8.3`) cluster** in GitHub Actions via `devops-ai-monitor-v2/scripts/validate_k8s_live.py` (9C run #1 on `4307dec`; 9D run #4 on `32e5c64` with `metrics-server` + bounded redacted logs enabled and separate namespace-scoped read-only Roles). **Cluster-scoped node metrics, AWS/EKS, and production clusters remain unverified.** AWS remains a disabled placeholder (`unconfigured` status only), and there is no built-in user login, RBAC, MFA, or TLS termination.
 
 ## Architecture
 
@@ -152,7 +152,9 @@ Configure these in `devops-ai-monitor-v2/.env` (never commit `.env`). See [`.env
 | `RATE_LIMIT_TRUST_PROXY_HEADERS` | `false` | Trust `X-Forwarded-For` only when deployed behind a trusted reverse proxy. |
 | `REMEDIATION_DISABLED` | `true` | Keeps `/remediation/read-only-check` disabled unless explicitly turned on. |
 | `CORS_ALLOWED_ORIGINS` | `http://127.0.0.1:3000,http://localhost:3000` | Comma-separated allowed browser origins. |
-| `KUBERNETES_ENABLED` | `false` | Enables the optional read-only Kubernetes provider slice (allowlisted `GET` only: `/version`, pods, deployments, nodes, events; never Secrets/env/exec/logs). |
+| `KUBERNETES_ENABLED` | `false` | Enables the optional read-only Kubernetes provider slice (allowlisted `GET` only: `/version`, pods, deployments, nodes, events; never Secrets/env/exec). |
+| `KUBERNETES_METRICS_ENABLED` | `false` | Opt-in live `metrics.k8s.io/v1beta1` `PodMetrics` collection (requires separate Role: `metrics.k8s.io` `pods` `get`/`list`). Optional `KUBERNETES_METRICS_STALE_SECONDS` (default `120`). |
+| `KUBERNETES_LOGS_ENABLED` | `false` | Opt-in bounded, secret-redacted pod logs (`tail<=300`, `max_bytes<=20000`; requires separate Role: `pods/log` `get`). |
 | `KUBERNETES_API_SERVER` | empty | Kubernetes API server URL (`https://...`); falls back to in-cluster `KUBERNETES_SERVICE_HOST`/`PORT`. |
 | `KUBERNETES_BEARER_TOKEN_FILE` | in-cluster SA path | Path to read-only bearer token file (or set `KUBERNETES_BEARER_TOKEN` in secret manager). Never logged; kubeconfig files are never read. |
 | `KUBERNETES_CA_CERT_PATH` | empty | Optional CA bundle path; falls back to in-cluster CA when present. |
@@ -220,4 +222,4 @@ See [SECURITY.md](SECURITY.md) for the full threat model and residual risks, [CH
 ## Limitations & Roadmap
 
 - **Known limitations:** Single-node SQLite storage; shared API key only (no user accounts, RBAC, MFA, or signed audit identities); no built-in TLS termination or rate limiting; pattern-based secret redaction is not exhaustive; `docker-socket-proxy` with `CONTAINERS=1` still exposes container inspect payloads (including environment variables) to the proxy/backend trust boundary even though the app never collects or stores container env vars; AI findings are advisory hypotheses, not authoritative root-cause proof.
-- **Planned roadmap:** Authenticated reverse proxy / OIDC identity integration, PostgreSQL storage option for multi-replica deployments, Kubernetes `metrics-server` usage and pod log collection (with explicit read-only RBAC), AWS/EKS and production cluster validation, trace storage backend for OpenTelemetry, and independently labeled root-cause evaluation benchmarks.
+- **Planned roadmap:** Authenticated reverse proxy / OIDC identity integration, PostgreSQL storage option for multi-replica deployments, cluster-scoped Kubernetes node metrics, AWS/EKS and production cluster validation, trace storage backend for OpenTelemetry, and independently labeled root-cause evaluation benchmarks.
