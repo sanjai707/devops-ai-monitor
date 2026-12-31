@@ -86,20 +86,150 @@ export type Incident = {
   event_count?: number
 }
 
+export type EvidenceCoverageState =
+  | 'collected'
+  | 'partial'
+  | 'stale'
+  | 'unavailable'
+  | 'not_applicable'
+
+export type EvidenceCoverageSource = {
+  source_type: string
+  state: EvidenceCoverageState | string
+  collected_count: number
+  expected_count: number | null
+  latest_event_timestamp: string | null
+  latest_collection_timestamp: string | null
+  age_seconds: number | null
+  freshness_status: string
+  truncated: boolean
+  reason: string | null
+}
+
+export type ContextCompactionOmission = {
+  source_type: string
+  count: number
+  evidence_ids: string[]
+  reason: string
+}
+
+export type ContextCompaction = {
+  schema_version: string
+  deterministic: boolean
+  token_estimator: string
+  total_token_budget: number
+  estimated_tokens_before: number
+  estimated_tokens_after: number
+  chars_before: number
+  chars_after: number
+  tokens_saved: number
+  reduction_percent: number
+  budget_exceeded_by_required: boolean
+  never_dropped_tiers: string[]
+  deduplicated_counts: Record<string, number>
+  metric_buckets_created: number
+  metric_samples_summarized: number
+  retained_evidence_ids: string[]
+  omitted_count: number
+  omitted_evidence: ContextCompactionOmission[]
+}
+
+export type EvidenceCoverage = {
+  schema_version: string
+  overall_state: EvidenceCoverageState | string
+  applicable_sources: number
+  collected_sources: number
+  partial_sources: number
+  stale_sources: number
+  unavailable_sources: number
+  not_applicable_sources: number
+  coverage_ratio: number | null
+  window?: { start: string | null; end: string | null } | null
+  evaluated_at: string
+  note: string
+  sources: EvidenceCoverageSource[]
+}
+
+export type InvestigationTelemetry = {
+  schema_version: string
+  prompt_version: string
+  model_name: string | null
+  attempt: number
+  retry_count: number
+  outcome: 'completed' | 'failed' | 'retrying' | string
+  error_category: string | null
+  queue_wait_ms: number | null
+  evidence_collection_ms: number | null
+  inference_duration_ms: number | null
+  ollama_total_duration_ms?: number | null
+  ollama_eval_duration_ms?: number | null
+  total_duration_ms: number | null
+  prompt_tokens: number | null
+  eval_tokens: number | null
+  total_tokens: number | null
+  recorded_at: string
+}
+
+export type InvestigationTelemetrySummary = {
+  sample_count: number
+  completed_count: number
+  failed_count: number
+  retrying_count: number
+  token_samples: number
+  total_prompt_tokens: number
+  total_eval_tokens: number
+  avg_inference_duration_ms: number | null
+  avg_queue_wait_ms: number | null
+  retry_count: number
+  error_counts: Record<string, number>
+  prompt_version: string | null
+  schema_version: string | null
+}
+
 export type InvestigationResult = {
-  summary: string
-  root_cause: string
-  confidence: 'low' | 'medium' | 'high' | string
-  confirmed_facts: string[]
-  hypotheses: string[]
-  evidence: string[]
-  missing_information: string[]
-  recommended_checks: string[]
-  suggested_remediation: string[]
-  requires_human_approval: boolean
+  summary?: string
+  root_cause?: string
+  confidence?: 'low' | 'medium' | 'high' | string
+  confirmed_facts?: string[]
+  hypotheses?: string[]
+  evidence?: string[]
+  missing_information?: string[]
+  recommended_checks?: string[]
+  suggested_remediation?: string[]
+  requires_human_approval?: boolean
   what_happened?: string
   what_changed?: string
   confidence_explanation?: string
+  fact_confidence?: 'low' | 'medium' | 'high' | string
+  fact_confidence_explanation?: string
+  evidence_facts?: Array<{
+    evidence_id: string
+    source_type: string
+    field: string
+    value: string | number | boolean
+  }>
+  operator_context?: Array<{
+    evidence_id: string
+    source: string | null
+    action: string | null
+    result: string | null
+    context: string | null
+    event_timestamp: string | null
+    verification_status: 'unverified_operator_annotation' | string
+  }>
+  investigation_quality?: {
+    fact_confidence: string
+    fact_confidence_explanation: string
+    root_cause_confidence: string
+    root_cause_confidence_explanation: string
+    verified_fact_count: number
+    probable_explanation_count: number
+    evidence_fact_count: number
+    composer: string
+  }
+  evidence_coverage?: EvidenceCoverage | null
+  context_compaction?: ContextCompaction | null
+  telemetry?: InvestigationTelemetry | null
   findings?: InvestigationFinding[]
   contradictory_evidence?: Array<{ claim: string; evidence_ids: string[] }>
   evidence_inventory?: InvestigationEvidence[]
@@ -133,8 +263,29 @@ export type InvestigationEvidence = {
   limitations: string[]
 }
 
+export type FollowupActionId = 'docker.container-events' | 'docker.container-logs'
+
+export type InvestigationFollowup = {
+  id: number
+  incident_id: number
+  source_investigation_id: number
+  reassessment_investigation_id: number | null
+  container_id: string
+  action_id: FollowupActionId
+  status: 'collecting' | 'collected' | 'unavailable' | 'failed' | string
+  approved_by: string
+  approved_at: string
+  collected_at: string | null
+  time_window: Record<string, string | number>
+  request: Record<string, unknown>
+  result: Record<string, unknown> | null
+  limitations: string[]
+  error_details: string | null
+}
+
 export type InvestigationRecommendation = {
   description: string
+  followup_action_id?: FollowupActionId | null
   reason: string
   evidence_ids: string[]
   expected_impact: string
@@ -158,6 +309,9 @@ export type Investigation = {
   attempts: number
   created_at: string
   updated_at: string
+  telemetry?: InvestigationTelemetry | null
+  evidence_coverage?: EvidenceCoverage | null
+  context_compaction?: ContextCompaction | null
 }
 
 export type InvestigationStatus = {
@@ -169,6 +323,9 @@ export type InvestigationStatus = {
   queue_depth: number
   investigations: Record<string, number>
   model: string
+  prompt_version?: string
+  schema_version?: string
+  telemetry?: InvestigationTelemetrySummary | null
 }
 
 export type MetricPoint = {
@@ -195,6 +352,74 @@ export type PersistedMetricSample = {
   health_status: string | null
 }
 
+export type MetricRollupStats = {
+  min: number
+  max: number
+  avg: number
+  p95: number
+  last: number
+  sample_count: number
+}
+
+export type MetricGap = {
+  from_timestamp: string
+  to_timestamp: string
+  elapsed_seconds: number
+  expected_interval_seconds: number
+  missed_samples_estimate: number
+  rate_suppressed: boolean
+}
+
+export type MetricRollup = {
+  schema_version: string
+  window?: { start: string; end: string; minutes?: number } | null
+  sample_count: number
+  poll_interval_seconds: number
+  gap_threshold_seconds: number
+  first_sample_at: string | null
+  last_sample_at: string | null
+  metrics: {
+    cpu_percent: MetricRollupStats | null
+    memory_percent: MetricRollupStats | null
+    network_rx_rate_bytes_per_sec: MetricRollupStats | null
+    network_tx_rate_bytes_per_sec: MetricRollupStats | null
+  }
+  gaps: MetricGap[]
+  gap_count: number
+  counter_resets: number
+  interpolation: string
+}
+
+export type BaselineShadow = {
+  schema_version: string
+  method: string
+  mode: string
+  affects_alerting: boolean
+  status: 'evaluated' | 'insufficient_history' | string
+  sample_count: number
+  latest_observed_at?: string | null
+  min_samples_required: number
+  fields: Record<string, {
+    status: string
+    baseline_sample_count?: number
+    median?: number
+    mad?: number
+    latest?: number
+    delta?: number
+    modified_z?: number | null
+    z_threshold?: number
+    would_flag: boolean
+  }>
+  any_would_flag: boolean
+}
+
+export type FleetSnapshotResponse = {
+  containers: Container[]
+  diagnostics: Record<string, ContainerDiagnostics | null>
+  metrics: Record<string, ContainerMetrics | null>
+  errors: Record<string, string>
+}
+
 export type MetricHistoryResponse = {
   container_id: string
   window: { start: string; end: string; minutes: number }
@@ -210,6 +435,8 @@ export type MetricHistoryResponse = {
     max_restart_count: number | null
     counter_resets: number
   }
+  rollup?: MetricRollup | null
+  baseline_shadow?: BaselineShadow | null
 }
 
 export type KnowledgeRecord = {

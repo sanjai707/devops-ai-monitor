@@ -1,17 +1,196 @@
-import { AlertTriangle, BrainCircuit, ClipboardCheck, FileSearch, ListChecks, RotateCw, ShieldCheck } from 'lucide-react'
-import { useState } from 'react'
-import type { Incident, Investigation, InvestigationRecommendation } from '../types/api'
+import { AlertTriangle, BrainCircuit, ClipboardCheck, Clock, FileSearch, Gauge, Layers, ListChecks, RotateCw, ShieldCheck } from 'lucide-react'
+import { useEffect, useState } from 'react'
+import type {
+  ContextCompaction,
+  EvidenceCoverage,
+  Incident,
+  Investigation,
+  InvestigationRecommendation,
+  InvestigationFollowup,
+  InvestigationStatus,
+  InvestigationTelemetry,
+  FollowupActionId,
+} from '../types/api'
 import { formatDate } from '../utils/format'
 import { StatusBadge } from './StatusBadge'
+
+const COVERAGE_SOURCE_LABELS: Record<string, string> = {
+  incident: 'Incident',
+  inspection: 'Inspect',
+  metric: 'Metrics',
+  docker_event: 'Events',
+  log: 'Logs',
+  operator_action: 'Operator',
+  knowledge: 'Knowledge',
+}
+
+function formatDurationMs(value: number | null | undefined): string {
+  if (typeof value !== 'number' || !Number.isFinite(value) || value < 0) return 'n/a'
+  if (value < 1000) return `${Math.round(value)}ms`
+  return `${(value / 1000).toFixed(1)}s`
+}
+
+function formatAgeSeconds(value: number | null | undefined): string {
+  if (typeof value !== 'number' || !Number.isFinite(value) || value < 0) return 'age n/a'
+  if (value < 60) return `${Math.round(value)}s`
+  if (value < 3600) return `${Math.round(value / 60)}m`
+  return `${(value / 3600).toFixed(1)}h`
+}
+
+function formatTokenSummary(telemetry: InvestigationTelemetry): string {
+  if (telemetry.prompt_tokens !== null && telemetry.eval_tokens !== null) {
+    return `${telemetry.prompt_tokens.toLocaleString()} in · ${telemetry.eval_tokens.toLocaleString()} out`
+  }
+  if (telemetry.prompt_tokens !== null) return `${telemetry.prompt_tokens.toLocaleString()} in · out n/a`
+  if (telemetry.eval_tokens !== null) return `in n/a · ${telemetry.eval_tokens.toLocaleString()} out`
+  return 'tokens n/a'
+}
+
+function TelemetryStrip({ telemetry }: { telemetry: InvestigationTelemetry }) {
+  return (
+    <div className="telemetry-strip" aria-label="Investigation run telemetry">
+      <span className="telemetry-strip-label"><Gauge size={13} aria-hidden="true" /> Run telemetry</span>
+      <span className="telemetry-chip"><span>Inference</span><strong>{formatDurationMs(telemetry.inference_duration_ms)}</strong></span>
+      <span className="telemetry-chip"><span>Queue wait</span><strong>{formatDurationMs(telemetry.queue_wait_ms)}</strong></span>
+      <span className="telemetry-chip"><span>Tokens</span><strong>{formatTokenSummary(telemetry)}</strong></span>
+      <span className="telemetry-chip"><span>Version</span><strong>{telemetry.prompt_version} · {telemetry.schema_version}</strong></span>
+      {telemetry.retry_count > 0 && (
+        <span className="telemetry-chip telemetry-chip-warn"><span>Retries</span><strong>{telemetry.retry_count} (attempt {telemetry.attempt})</strong></span>
+      )}
+      {telemetry.error_category && (
+        <span className="telemetry-chip telemetry-chip-error"><span>Error</span><strong>{telemetry.error_category.replaceAll('_', ' ')}</strong></span>
+      )}
+      <span className="telemetry-privacy">No raw prompts/logs stored</span>
+    </div>
+  )
+}
+
+function EvidenceCoverageStrip({
+  coverage,
+  compaction,
+}: {
+  coverage: EvidenceCoverage
+  compaction?: ContextCompaction | null
+}) {
+  const orderedSources = [...coverage.sources].sort((a, b) => {
+    const aNa = a.state === 'not_applicable' ? 1 : 0
+    const bNa = b.state === 'not_applicable' ? 1 : 0
+    return aNa - bNa
+  })
+  const notableReasons = orderedSources.filter((src) => src.reason && src.state !== 'collected' && src.state !== 'not_applicable')
+  const omissionSummary = compaction && compaction.omitted_evidence.length > 0
+    ? compaction.omitted_evidence
+      .map((entry) => `${COVERAGE_SOURCE_LABELS[entry.source_type] || entry.source_type}: ${entry.count}`)
+      .join(', ')
+    : null
+  return (
+    <section className="coverage-strip" aria-label="Evidence coverage">
+      <div className="coverage-strip-header">
+        <div className="coverage-strip-title">
+          <Layers size={14} aria-hidden="true" />
+          <strong>Evidence coverage</strong>
+          <span className={`coverage-badge coverage-${coverage.overall_state}`}>
+            {coverage.overall_state.replaceAll('_', ' ')}
+          </span>
+          <span className="coverage-ratio">
+            {coverage.collected_sources}/{coverage.applicable_sources} collected
+            {coverage.partial_sources > 0 ? ` · ${coverage.partial_sources} partial` : ''}
+            {coverage.stale_sources > 0 ? ` · ${coverage.stale_sources} stale` : ''}
+            {coverage.unavailable_sources > 0 ? ` · ${coverage.unavailable_sources} unavailable` : ''}
+          </span>
+        </div>
+        <span className="coverage-disclaimer">Availability &amp; freshness only — not causal confidence</span>
+      </div>
+      <div className="coverage-grid">
+        {orderedSources.map((src) => {
+          const label = COVERAGE_SOURCE_LABELS[src.source_type] || src.source_type.replaceAll('_', ' ')
+          const countText = src.expected_count !== null
+            ? `${src.collected_count}/${src.expected_count}`
+            : src.collected_count > 0
+              ? `${src.collected_count} item${src.collected_count === 1 ? '' : 's'}`
+              : '0 items'
+          return (
+            <div
+              className={`coverage-item coverage-item-${src.state}`}
+              key={src.source_type}
+              title={src.reason || `${label}: ${src.state}`}
+            >
+              <div className="coverage-item-top">
+                <span className="coverage-item-name">{label}</span>
+                <span className={`coverage-dot coverage-dot-${src.state}`} aria-hidden="true" />
+              </div>
+              <div className="coverage-item-meta">
+                <span>{src.state === 'not_applicable' ? 'n/a' : src.state.replaceAll('_', ' ')}</span>
+                <span>{src.state === 'not_applicable' ? '—' : `${countText} · ${formatAgeSeconds(src.age_seconds)}`}</span>
+              </div>
+              {src.truncated && <small className="coverage-truncated">truncated</small>}
+            </div>
+          )
+        })}
+      </div>
+      {notableReasons.length > 0 && (
+        <details className="coverage-reasons">
+          <summary>Coverage gaps &amp; reasons ({notableReasons.length})</summary>
+          <ul>
+            {notableReasons.map((src) => (
+              <li key={`reason-${src.source_type}`}>
+                <strong>{COVERAGE_SOURCE_LABELS[src.source_type] || src.source_type}</strong> ({src.state}): {src.reason}
+              </li>
+            ))}
+          </ul>
+        </details>
+      )}
+      {compaction && (
+        <div className="compaction-line" aria-label="Context compaction summary">
+          <span className="compaction-meta">
+            <strong>Context compacted</strong>
+            {' · '}
+            {compaction.estimated_tokens_before.toLocaleString()} → {compaction.estimated_tokens_after.toLocaleString()} est. tok
+            {compaction.reduction_percent > 0 ? ` (−${compaction.reduction_percent}%)` : ''}
+            {' · '}
+            {compaction.omitted_count > 0
+              ? `${compaction.omitted_count} omitted${omissionSummary ? ` (${omissionSummary})` : ''}`
+              : '0 omitted · within budget'}
+          </span>
+          {compaction.omitted_evidence.length > 0 && (
+            <details className="compaction-details">
+              <summary>Omitted evidence IDs</summary>
+              <ul>
+                {compaction.omitted_evidence.map((entry) => (
+                  <li key={`omit-${entry.source_type}-${entry.reason}`}>
+                    <strong>{COVERAGE_SOURCE_LABELS[entry.source_type] || entry.source_type}</strong>
+                    {' '}({entry.count}, {entry.reason.replaceAll('_', ' ')}):{' '}
+                    <code>{entry.evidence_ids.join(', ')}</code>
+                  </li>
+                ))}
+              </ul>
+            </details>
+          )}
+        </div>
+      )}
+    </section>
+  )
+}
 
 type Props = {
   incident: Incident | null
   investigation: Investigation | null
+  queueStatus?: InvestigationStatus | null
   loading: boolean
   error: string | null
   busy: boolean
+  followups: InvestigationFollowup[]
+  followupBusyId: FollowupActionId | null
   onInvestigate: (id: number) => void
+  onApproveFollowup: (actionId: FollowupActionId) => void
   onFeedback: (feedbackType: string, userCorrection?: string) => void
+}
+
+function formatElapsed(seconds: number): string {
+  const safe = Math.max(0, Math.floor(seconds))
+  const mins = Math.floor(safe / 60)
+  const secs = safe % 60
+  return mins > 0 ? `${mins}m ${String(secs).padStart(2, '0')}s` : `${secs}s`
 }
 
 function StringList({ title, items, icon: Icon, tone = '' }: {
@@ -29,9 +208,59 @@ function StringList({ title, items, icon: Icon, tone = '' }: {
   )
 }
 
-export function InvestigationPanel({ incident, investigation, loading, error, busy, onInvestigate, onFeedback }: Props) {
+export function InvestigationPanel({
+  incident,
+  investigation,
+  queueStatus,
+  loading,
+  error,
+  busy,
+  followups,
+  followupBusyId,
+  onInvestigate,
+  onApproveFollowup,
+  onFeedback,
+}: Props) {
   const result = investigation?.structured_json
+  const hasAssessment = Boolean(
+    result && (
+      result.summary
+      || result.root_cause
+      || (result.findings && result.findings.length > 0)
+      || (result.evidence_inventory && result.evidence_inventory.length > 0)
+    ),
+  )
+  const telemetry = investigation?.telemetry || result?.telemetry || null
+  const coverage = investigation?.evidence_coverage || result?.evidence_coverage || null
+  const compaction = investigation?.context_compaction || result?.context_compaction || null
   const [correction, setCorrection] = useState('')
+  const isInFlight = investigation?.status === 'pending' || investigation?.status === 'processing'
+  const [elapsedSeconds, setElapsedSeconds] = useState(0)
+
+  useEffect(() => {
+    if (!isInFlight && !busy) {
+      setElapsedSeconds(0)
+      return
+    }
+    const anchorIso = investigation?.updated_at || investigation?.created_at
+    const anchorMs = anchorIso ? Date.parse(anchorIso) : Date.now()
+    const startMs = Number.isFinite(anchorMs) ? Math.min(anchorMs, Date.now()) : Date.now()
+    const update = () => {
+      setElapsedSeconds(Math.max(0, Math.floor((Date.now() - startMs) / 1000)))
+    }
+    update()
+    const timer = window.setInterval(update, 1_000)
+    return () => window.clearInterval(timer)
+  }, [isInFlight, busy, investigation?.id, investigation?.status, investigation?.updated_at, investigation?.created_at])
+
+  const investigateButtonLabel = busy
+    ? 'Starting…'
+    : investigation?.status === 'processing'
+      ? 'Analyzing…'
+      : investigation?.status === 'pending'
+        ? 'Queued…'
+        : 'Investigate'
+
   const evidenceById = new Map((result?.evidence_inventory || []).map((item) => [item.id, item]))
 
   function EvidenceRefs({ ids }: { ids: string[] }) {
@@ -74,6 +303,33 @@ export function InvestigationPanel({ incident, investigation, loading, error, bu
               {item.verification_steps.length > 0 && <p>Verify: {item.verification_steps.join('; ')}</p>}
               {corrective && <p>Rollback: {item.rollback_considerations}</p>}
               <EvidenceRefs ids={item.evidence_ids} />
+              {!corrective && item.followup_action_id && (() => {
+                const existing = followups.find((entry) =>
+                  entry.source_investigation_id === investigation?.id
+                  && entry.action_id === item.followup_action_id,
+                )
+                return (
+                  <div className="followup-approval">
+                    <p>Optional follow-up: collect only this container's {item.followup_action_id === 'docker.container-events' ? 'Docker lifecycle events' : 'timestamped stdout/stderr logs'} in the incident time window (maximum 15 minutes), then reassess with the new evidence.</p>
+                    {existing ? (
+                      <small>
+                        Collection {existing.status}
+                        {existing.reassessment_investigation_id
+                          ? ` · reassessment #${existing.reassessment_investigation_id}`
+                          : ''}
+                      </small>
+                    ) : (
+                      <button
+                        className="button-secondary"
+                        disabled={followupBusyId !== null || busy || !incident || !investigation}
+                        onClick={() => onApproveFollowup(item.followup_action_id as FollowupActionId)}
+                      >
+                        {followupBusyId === item.followup_action_id ? 'Collecting evidence…' : 'Approve collection & reassess'}
+                      </button>
+                    )}
+                  </div>
+                )
+              })()}
             </article>
           ))}
         </div>
@@ -89,7 +345,18 @@ export function InvestigationPanel({ incident, investigation, loading, error, bu
           <h2><BrainCircuit size={19} /> Investigation</h2>
           <p className="section-description">{incident ? `Incident #${incident.id} · ${incident.container_name}` : 'Select an incident to inspect its investigation.'}</p>
         </div>
-        {incident && <button className="button-secondary" disabled={busy || investigation?.status === 'pending' || investigation?.status === 'processing'} onClick={() => onInvestigate(incident.id)}><RotateCw size={14} className={busy ? 'spin' : ''} /> Investigate</button>}
+        {incident && (
+          <button
+            type="button"
+            className="button-secondary"
+            disabled={busy || isInFlight}
+            aria-busy={busy || isInFlight}
+            onClick={() => onInvestigate(incident.id)}
+          >
+            <RotateCw size={14} className={busy || isInFlight ? 'spin' : ''} aria-hidden="true" />
+            {investigateButtonLabel}
+          </button>
+        )}
       </div>
 
       {!incident ? (
@@ -104,29 +371,109 @@ export function InvestigationPanel({ incident, investigation, loading, error, bu
         <>
           <div className="investigation-meta">
             <StatusBadge value={investigation.status} />
-            {investigation.confidence && <span className={`confidence confidence-${investigation.confidence}`}>{investigation.confidence} confidence</span>}
+            {investigation.confidence && <span className={`confidence confidence-${investigation.confidence}`}>Root-cause confidence: {investigation.confidence}</span>}
+            {result?.fact_confidence && <span className={`confidence confidence-${result.fact_confidence}`}>Observed-fact confidence: {result.fact_confidence}</span>}
             <span className="meta-spacer" />
             <span>{investigation.model_name || 'Model pending'}</span>
             <span>{formatDate(investigation.investigated_at || investigation.updated_at)}</span>
           </div>
 
-          {investigation.status === 'failed' && <div className="inline-notice notice-error"><AlertTriangle size={15} /><span><b>Investigation failed.</b> {investigation.error_details || 'The worker could not complete this investigation.'}</span></div>}
-          {(investigation.status === 'pending' || investigation.status === 'processing') && <div className="inline-notice notice-info"><span className="loader" /> Investigation is {investigation.status}; this panel refreshes automatically.</div>}
+          {telemetry && <TelemetryStrip telemetry={telemetry} />}
 
-          {result && (
+          {investigation.status === 'failed' && <div className="inline-notice notice-error" role="alert"><AlertTriangle size={15} aria-hidden="true" /><span><b>Investigation failed.</b> {investigation.error_details || 'The worker could not complete this investigation.'}</span></div>}
+          {isInFlight && (
+            <div className="inline-notice notice-info investigation-pending-banner" role="status" aria-live="polite">
+              <span className="loader" aria-hidden="true" />
+              <div className="pending-copy">
+                <strong>
+                  Investigation is {investigation.status}
+                  {queueStatus?.model ? ` · ${queueStatus.model}` : ''}
+                </strong>
+                <span>
+                  Local AI inference can take 30–120s. This panel refreshes every 5s; duplicate submissions are disabled while running.
+                  {queueStatus && queueStatus.queue_depth > 0 ? ` Queue depth: ${queueStatus.queue_depth}.` : ''}
+                </span>
+              </div>
+              <span className="elapsed-pill" aria-live="off" aria-label={`Elapsed time ${formatElapsed(elapsedSeconds)}`}>
+                <Clock size={12} aria-hidden="true" /> {formatElapsed(elapsedSeconds)}
+              </span>
+            </div>
+          )}
+
+          {followups.length > 0 && (
+            <div className="investigation-section followup-history">
+              <h4>Approved evidence follow-ups</h4>
+              <div className="followup-history-list">
+                {followups.map((item) => (
+                  <article className="followup-history-card" key={item.id}>
+                    <div className="followup-history-heading">
+                      <strong>{item.action_id === 'docker.container-events' ? 'Docker lifecycle events' : 'Timestamped container logs'}</strong>
+                      <StatusBadge value={item.status} />
+                    </div>
+                    <p>{String(item.request.description || 'Operator-approved bounded evidence collection')}</p>
+                    <small>Approved by {item.approved_by} · {formatDate(item.approved_at)}</small>
+                    {item.time_window.start && item.time_window.end && (
+                      <small>Evidence window: {formatDate(String(item.time_window.start))} – {formatDate(String(item.time_window.end))}</small>
+                    )}
+                    {item.reassessment_investigation_id && (
+                      <small>Reassessment investigation #{item.reassessment_investigation_id}</small>
+                    )}
+                    {item.limitations.length > 0 && <small className="followup-history-limitation">{item.limitations.join(' ')}</small>}
+                    {item.error_details && <small className="followup-history-limitation">{item.error_details}</small>}
+                  </article>
+                ))}
+              </div>
+            </div>
+          )}
+
+          {hasAssessment && result && (
             <div className="investigation-result">
+              {coverage && <EvidenceCoverageStrip coverage={coverage} compaction={compaction} />}
+
               <div className="summary-box">
-                <div className="summary-heading"><BrainCircuit size={15} /><span>AI incident summary</span></div>
-                <p>{result.summary}</p>
+                <div className="summary-heading"><BrainCircuit size={15} /><span>Observation · verified summary</span></div>
+                <p>{result.summary || 'No verified summary available.'}</p>
               </div>
 
               <div className="root-cause-box">
-                <div className="summary-heading"><FileSearch size={15} /><span>Probable cause · not confirmed</span></div>
-                <p>{result.root_cause}</p>
+                <div className="summary-heading"><FileSearch size={15} /><span>Hypothesis · root-cause assessment (unconfirmed)</span></div>
+                <p>{result.root_cause || 'Insufficient evidence to determine the root cause.'}</p>
               </div>
+              {(result.operator_context || []).length > 0 && (
+                <div className="investigation-section">
+                  <h4>Unverified operator context</h4>
+                  <ul>
+                    {result.operator_context!.map((item) => (
+                      <li key={item.evidence_id}>
+                        {item.source || 'Unspecified source'} reported {item.action || 'an unspecified action'}
+                        {' '}({item.result || 'outcome not recorded'})
+                        {item.context ? ` — ${item.context}` : ''}{' '}
+                        <small>{item.evidence_id} · Not independently verified</small>
+                      </li>
+                    ))}
+                  </ul>
+                </div>
+              )}
               {result.confidence_explanation && <p className="confidence-explanation">{result.confidence_explanation}</p>}
               {result.what_happened && <div className="investigation-section"><h4>What happened</h4><p>{result.what_happened}</p></div>}
               {result.what_changed && <div className="investigation-section"><h4>Observed changes</h4><p>{result.what_changed}</p></div>}
+              {result.fact_confidence_explanation && <p className="confidence-explanation">Observed facts: {result.fact_confidence_explanation}</p>}
+
+              {(result.evidence_facts || []).length > 0 && (
+                <div className="investigation-section">
+                  <h4>Normalized evidence facts</h4>
+                  <ul className="evidence-fact-list">
+                    {result.evidence_facts!.slice(0, 30).map((fact, index) => (
+                      <li key={`${fact.evidence_id}-${fact.field}-${index}`}>
+                        <span className="evidence-fact-value">
+                          <strong>{fact.field}</strong>: {String(fact.value)}
+                        </span>
+                        <small className="evidence-fact-ref">{fact.evidence_id} · {fact.source_type}</small>
+                      </li>
+                    ))}
+                  </ul>
+                </div>
+              )}
 
               {(result.findings || []).length > 0 && (
                 <div className="investigation-section">

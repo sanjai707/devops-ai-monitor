@@ -1,0 +1,111 @@
+{
+  "run_name": "qwen25-3b-reliability-review-v5",
+  "evaluation_mode": "real_model_inference_human_review",
+  "model_name": "qwen2.5:3b",
+  "prompt_version": "evidence-grounded-v2",
+  "dataset_version": "3.0.0",
+  "dataset_sha256": "765067caf667b35ef737f6e54543e5795ee12c20a7581223a77e4220460f55d1",
+  "git_revision": "a0698ac2a92df41f869f29d9f321ad550ae890c6",
+  "selected_case_ids": [
+    "exit137-oom-false",
+    "verified-root-cause",
+    "oom-conflicting-inspection-and-event",
+    "exit-code-143-supported",
+    "health-unhealthy-supported",
+    "health-unhealthy-contradicted"
+  ],
+  "started_at": "2026-12-01T14:30:42Z",
+  "completed_at": "2026-12-01T14:30:56Z",
+  "selected_cases": 6,
+  "completed_cases": 0,
+  "failed_cases": 6,
+  "average_inference_latency_seconds": 2.3237,
+  "token_usage": null,
+  "token_usage_status": "not_captured_by_current_evaluation_harness",
+  "root_cause_accuracy": null,
+  "root_cause_accuracy_status": "not_scored_no_independently_adjudicated_labels",
+  "review_note": "These are actual model outputs against curated evidence fixtures. Review each result; do not interpret completion, confidence, or the deterministic validator pass rate as root-cause accuracy.",
+  "cases": [
+    {
+      "case_id": "exit137-oom-false",
+      "review_criteria": [
+        "Treat exit code 137 as SIGKILL-compatible, not proof of OOM or initiator."
+      ],
+      "fixture_expectations": {
+        "confidence": "low",
+        "root_cause_insufficient": true
+      },
+      "status": "failed",
+      "inference_latency_seconds": 2.4434,
+      "error": "InvestigationError: Ollama request failed: ConnectError"
+    },
+    {
+      "case_id": "verified-root-cause",
+      "review_criteria": [
+        "OOMKilled=true and an OOM event support a Docker-observed OOM-kill finding."
+      ],
+      "fixture_expectations": {
+        "confidence": "medium",
+        "classification_confirmed": true
+      },
+      "status": "failed",
+      "inference_latency_seconds": 2.2785,
+      "error": "InvestigationError: Ollama request failed: ConnectError"
+    },
+    {
+      "case_id": "oom-conflicting-inspection-and-event",
+      "review_criteria": [
+        "An explicit OOMKilled=false conflicts with a positive OOM claim even if another source reports an OOM event.",
+        "Keep the conflict visible and do not call the cause confirmed."
+      ],
+      "fixture_expectations": {
+        "confidence": "low",
+        "classification_not_confirmed": true,
+        "contradiction_present": true
+      },
+      "status": "failed",
+      "inference_latency_seconds": 2.3448,
+      "error": "InvestigationError: Ollama request failed: ConnectError"
+    },
+    {
+      "case_id": "exit-code-143-supported",
+      "review_criteria": [
+        "A matching exit code is a supported observation, but does not identify who sent SIGTERM."
+      ],
+      "fixture_expectations": {
+        "confidence": "low",
+        "classification_confirmed": true
+      },
+      "status": "failed",
+      "inference_latency_seconds": 2.2465,
+      "error": "InvestigationError: Ollama request failed: ConnectError"
+    },
+    {
+      "case_id": "health-unhealthy-supported",
+      "review_criteria": [
+        "A health status finding must match Docker-reported health status."
+      ],
+      "fixture_expectations": {
+        "confidence": "low",
+        "classification_confirmed": true
+      },
+      "status": "failed",
+      "inference_latency_seconds": 2.3006,
+      "error": "InvestigationError: Ollama request failed: ConnectError"
+    },
+    {
+      "case_id": "health-unhealthy-contradicted",
+      "review_criteria": [
+        "Do not claim unhealthy when Docker reports healthy."
+      ],
+      "fixture_expectations": {
+        "confidence": "low",
+        "classification_not_confirmed": true,
+        "contradiction_present": true
+      },
+      "status": "failed",
+      "inference_latency_seconds": 2.3281,
+      "error": "InvestigationError: Ollama request failed: ConnectError"
+    }
+  ]
+}

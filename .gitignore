@@ -9,13 +9,25 @@ venv/
 ENV/
 env/
 
-# Local environment files
+# Local environment files and secrets
 .env
 .env.*
 !.env.example
+*.pem
+*.key
+secrets/
 
 # Docker and local runtime artifacts
 request.json
+*.db
+*.db-*
+*.sqlite
+*.sqlite3
+
+# Node and browser test artifacts
+node_modules/
+playwright-report/
+test-results/
 
 # IDE and editor settings
 .vscode/

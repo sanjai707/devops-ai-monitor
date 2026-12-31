@@ -4,6 +4,8 @@ import sqlite3
 import threading
 from datetime import datetime, timezone
 
+from providers.base import build_legacy_docker_identity
+
 DB_PATH = os.getenv("INCIDENT_DB_PATH", "/data/incidents.db")
 
 
@@ -107,6 +109,32 @@ class IncidentDatabase:
             )
             connection.execute(
                 "CREATE INDEX IF NOT EXISTS idx_investigations_incident ON investigations(incident_id, id DESC)"
+            )
+            connection.execute(
+                """
+                CREATE TABLE IF NOT EXISTS investigation_followups (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    incident_id INTEGER NOT NULL REFERENCES incidents(id),
+                    source_investigation_id INTEGER NOT NULL REFERENCES investigations(id),
+                    reassessment_investigation_id INTEGER REFERENCES investigations(id),
+                    container_id TEXT NOT NULL,
+                    action_id TEXT NOT NULL,
+                    request_json TEXT NOT NULL DEFAULT '{}',
+                    status TEXT NOT NULL,
+                    approved_by TEXT NOT NULL,
+                    approved_at TEXT NOT NULL,
+                    collected_at TEXT,
+                    time_window_json TEXT NOT NULL,
+                    result_json TEXT,
+                    limitations_json TEXT NOT NULL DEFAULT '[]',
+                    error_details TEXT,
+                    created_at TEXT NOT NULL,
+                    UNIQUE(source_investigation_id, action_id)
+                )
+                """
+            )
+            connection.execute(
+                "CREATE INDEX IF NOT EXISTS idx_followups_incident ON investigation_followups(incident_id, id)"
             )
             connection.execute(
                 """
@@ -304,15 +332,49 @@ class IncidentDatabase:
                 )
                 """
             )
+            connection.execute(
+                """
+                CREATE TABLE IF NOT EXISTS security_audit_events (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    occurred_at TEXT NOT NULL,
+                    event_type TEXT NOT NULL,
+                    outcome TEXT NOT NULL,
+                    request_id TEXT NOT NULL,
+                    method TEXT NOT NULL,
+                    route TEXT NOT NULL,
+                    status_code INTEGER NOT NULL,
+                    client_ip TEXT NOT NULL,
+                    key_fingerprint TEXT
+                )
+                """
+            )
+            connection.execute(
+                "CREATE INDEX IF NOT EXISTS idx_security_audit_occurred_at ON security_audit_events(occurred_at DESC, id DESC)"
+            )
+            followup_columns = {
+                row[1] for row in connection.execute(
+                    "PRAGMA table_info(investigation_followups)"
+                ).fetchall()
+            }
+            if "request_json" not in followup_columns:
+                connection.execute(
+                    "ALTER TABLE investigation_followups "
+                    "ADD COLUMN request_json TEXT NOT NULL DEFAULT '{}'"
+                )
             schema_version = connection.execute("PRAGMA user_version").fetchone()[0]
-            if schema_version < 6:
-                connection.execute("PRAGMA user_version = 6")
+            if schema_version < 9:
+                connection.execute("PRAGMA user_version = 9")
 
     def _row(self, row):
         if row is None:
             return None
         item = dict(row)
         item["evidence"] = json.loads(item["evidence"])
+        item["provider"] = "docker"
+        item["resource_identity"] = build_legacy_docker_identity(
+            container_id=item.get("container_id") or "",
+            container_name=item.get("container_name"),
+        )
         return item
 
     def list(self, status=None):
@@ -508,15 +570,38 @@ class IncidentDatabase:
         )
 
     def resolve_by_fingerprint(self, fingerprint, timestamp):
+        """Resolve every active incident for a recovered condition and audit it."""
+        active_statuses = ("open", "acknowledged", "investigating", "reopened")
         with self.lock, self.connect() as connection:
-            connection.execute(
+            connection.execute("BEGIN IMMEDIATE")
+            rows = connection.execute(
                 """
-                UPDATE incidents
-                SET status = 'resolved', resolved_at = ?, updated_at = ?
-                WHERE fingerprint = ? AND status IN ('open', 'acknowledged')
+                SELECT id, status FROM incidents
+                WHERE fingerprint = ? AND status IN
+                    ('open', 'acknowledged', 'investigating', 'reopened')
                 """,
-                (timestamp, timestamp, fingerprint),
-            )
+                (fingerprint,),
+            ).fetchall()
+            for row in rows:
+                connection.execute(
+                    """
+                    UPDATE incidents
+                    SET status = 'resolved', resolved_at = ?, updated_at = ?
+                    WHERE id = ? AND status = ?
+                    """,
+                    (timestamp, timestamp, row["id"], row["status"]),
+                )
+                self._record_incident_audit(
+                    connection,
+                    row["id"],
+                    row["status"],
+                    "resolved",
+                    "automatically_resolved",
+                    "Monitoring condition recovered; incident automatically resolved",
+                    "monitor",
+                    timestamp,
+                )
+            return len(rows)
 
     def store_docker_event(self, event):
         with self.lock, self.connect() as connection:
@@ -559,18 +644,23 @@ class IncidentDatabase:
                         sample["observed_at"].replace("Z", "+00:00")
                     )
                     elapsed = (current_time - previous_time).total_seconds()
+                    poll_interval = max(
+                        1.0, float(os.getenv("MONITOR_POLL_INTERVAL_SECONDS", "10"))
+                    )
+                    max_rate_interval = max(30.0, poll_interval * 3.0)
+                    in_gap = elapsed > max_rate_interval
                     rx = sample.get("network_rx_bytes")
                     tx = sample.get("network_tx_bytes")
                     if elapsed > 0 and rx is not None and previous["network_rx_bytes"] is not None:
-                        if rx >= previous["network_rx_bytes"]:
+                        if rx < previous["network_rx_bytes"]:
+                            counter_reset = 1
+                        elif not in_gap:
                             rx_rate = round((rx - previous["network_rx_bytes"]) / elapsed, 3)
-                        else:
-                            counter_reset = 1
                     if elapsed > 0 and tx is not None and previous["network_tx_bytes"] is not None:
-                        if tx >= previous["network_tx_bytes"]:
-                            tx_rate = round((tx - previous["network_tx_bytes"]) / elapsed, 3)
-                        else:
+                        if tx < previous["network_tx_bytes"]:
                             counter_reset = 1
+                        elif not in_gap:
+                            tx_rate = round((tx - previous["network_tx_bytes"]) / elapsed, 3)
                 except (TypeError, ValueError):
                     rx_rate = None
                     tx_rate = None
@@ -721,6 +811,98 @@ class IncidentDatabase:
                 (incident_id, start_at, end_at),
             ).fetchall()
             return [dict(row) for row in rows]
+
+    def _investigation_followup_row(self, row):
+        if row is None:
+            return None
+        item = dict(row)
+        item["time_window"] = json.loads(item.pop("time_window_json") or "{}")
+        item["request"] = json.loads(item.pop("request_json") or "{}")
+        item["result"] = json.loads(item.pop("result_json") or "null")
+        item["limitations"] = json.loads(item.pop("limitations_json") or "[]")
+        return item
+
+    def create_investigation_followup(self, record):
+        """Persist an explicit operator approval before read-only collection starts."""
+        now = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+        with self.lock, self.connect() as connection:
+            cursor = connection.execute(
+                """
+                INSERT INTO investigation_followups
+                (incident_id, source_investigation_id, container_id, action_id,
+                 request_json, status, approved_by, approved_at, time_window_json,
+                 limitations_json, created_at)
+                VALUES (?, ?, ?, ?, ?, 'collecting', ?, ?, ?, '[]', ?)
+                """,
+                (
+                    record["incident_id"], record["source_investigation_id"],
+                    record["container_id"], record["action_id"],
+                    json.dumps(record.get("request") or {}),
+                    record["approved_by"], record["approved_at"],
+                    json.dumps(record["time_window"]), now,
+                ),
+            )
+            row = connection.execute(
+                "SELECT * FROM investigation_followups WHERE id = ?",
+                (cursor.lastrowid,),
+            ).fetchone()
+            return self._investigation_followup_row(row)
+
+    def complete_investigation_followup(
+        self, followup_id, result, status="collected", limitations=None,
+        error_details=None, collected_at=None,
+    ):
+        if status not in {"collected", "unavailable", "failed"}:
+            raise ValueError("Invalid investigation follow-up status")
+        collected_at = collected_at or datetime.now(timezone.utc).strftime(
+            "%Y-%m-%dT%H:%M:%SZ"
+        )
+        with self.lock, self.connect() as connection:
+            connection.execute(
+                """
+                UPDATE investigation_followups
+                SET status = ?, result_json = ?, limitations_json = ?,
+                    error_details = ?, collected_at = ?
+                WHERE id = ?
+                """,
+                (
+                    status, json.dumps(result), json.dumps(limitations or []),
+                    (error_details or "")[:500] or None, collected_at, followup_id,
+                ),
+            )
+            row = connection.execute(
+                "SELECT * FROM investigation_followups WHERE id = ?",
+                (followup_id,),
+            ).fetchone()
+            return self._investigation_followup_row(row)
+
+    def link_followup_reassessment(self, followup_id, investigation_id):
+        with self.lock, self.connect() as connection:
+            connection.execute(
+                """
+                UPDATE investigation_followups
+                SET reassessment_investigation_id = ?
+                WHERE id = ?
+                """,
+                (investigation_id, followup_id),
+            )
+            row = connection.execute(
+                "SELECT * FROM investigation_followups WHERE id = ?",
+                (followup_id,),
+            ).fetchone()
+            return self._investigation_followup_row(row)
+
+    def investigation_followups_for_incident(self, incident_id):
+        with self.lock, self.connect() as connection:
+            rows = connection.execute(
+                """
+                SELECT * FROM investigation_followups
+                WHERE incident_id = ?
+                ORDER BY id ASC
+                """,
+                (incident_id,),
+            ).fetchall()
+            return [self._investigation_followup_row(row) for row in rows]
 
     def create_knowledge(self, record):
         now = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
@@ -1141,8 +1323,36 @@ class IncidentDatabase:
         if row is None:
             return None
         item = dict(row)
+        parsed = None
         if item["structured_json"]:
-            item["structured_json"] = json.loads(item["structured_json"])
+            parsed = json.loads(item["structured_json"])
+            item["structured_json"] = parsed
+        item["telemetry"] = (
+            parsed.get("telemetry")
+            if isinstance(parsed, dict) and isinstance(parsed.get("telemetry"), dict)
+            else None
+        )
+        item["evidence_coverage"] = (
+            parsed.get("evidence_coverage")
+            if isinstance(parsed, dict) and isinstance(parsed.get("evidence_coverage"), dict)
+            else None
+        )
+        item["context_compaction"] = (
+            parsed.get("context_compaction")
+            if isinstance(parsed, dict) and isinstance(parsed.get("context_compaction"), dict)
+            else None
+        )
+        item["metric_rollup"] = (
+            parsed.get("metric_rollup")
+            if isinstance(parsed, dict) and isinstance(parsed.get("metric_rollup"), dict)
+            else None
+        )
+        item["baseline_shadow"] = (
+            parsed.get("baseline_shadow")
+            if isinstance(parsed, dict) and isinstance(parsed.get("baseline_shadow"), dict)
+            else None
+        )
+        item["provider"] = "docker"
         return item
 
     def create_investigation(self, incident_id, force=False):
@@ -1174,6 +1384,13 @@ class IncidentDatabase:
             ).fetchone()
             return self._investigation_row(row), True
 
+    def get_investigation(self, investigation_id):
+        with self.lock, self.connect() as connection:
+            row = connection.execute(
+                "SELECT * FROM investigations WHERE id = ?", (investigation_id,)
+            ).fetchone()
+            return self._investigation_row(row)
+
     def investigation_for_incident(self, incident_id):
         with self.lock, self.connect() as connection:
             row = connection.execute(
@@ -1195,6 +1412,93 @@ class IncidentDatabase:
                 "SELECT status, COUNT(*) AS count FROM investigations GROUP BY status"
             ).fetchall()
             return {row["status"]: row["count"] for row in rows}
+
+    def investigation_telemetry_summary(self, limit=500):
+        """Aggregate persisted investigation telemetry without raw prompt/log content."""
+        with self.lock, self.connect() as connection:
+            rows = connection.execute(
+                """
+                SELECT structured_json FROM investigations
+                WHERE structured_json IS NOT NULL
+                ORDER BY id DESC LIMIT ?
+                """,
+                (max(1, min(2000, int(limit))),),
+            ).fetchall()
+        sample_count = 0
+        completed_count = 0
+        failed_count = 0
+        retrying_count = 0
+        token_samples = 0
+        total_prompt_tokens = 0
+        total_eval_tokens = 0
+        inference_durations = []
+        queue_waits = []
+        retry_count = 0
+        error_counts = {}
+        latest_prompt_version = None
+        latest_schema_version = None
+        for row in rows:
+            try:
+                parsed = json.loads(row["structured_json"])
+            except (TypeError, ValueError):
+                continue
+            telemetry = parsed.get("telemetry") if isinstance(parsed, dict) else None
+            if not isinstance(telemetry, dict):
+                continue
+            sample_count += 1
+            if latest_prompt_version is None and isinstance(telemetry.get("prompt_version"), str):
+                latest_prompt_version = telemetry["prompt_version"]
+            if latest_schema_version is None and isinstance(telemetry.get("schema_version"), str):
+                latest_schema_version = telemetry["schema_version"]
+            outcome = telemetry.get("outcome")
+            if outcome == "completed":
+                completed_count += 1
+            elif outcome == "retrying":
+                retrying_count += 1
+            elif outcome == "failed":
+                failed_count += 1
+            error_cat = telemetry.get("error_category")
+            if isinstance(error_cat, str) and error_cat:
+                error_counts[error_cat] = error_counts.get(error_cat, 0) + 1
+            retries = telemetry.get("retry_count")
+            if isinstance(retries, int) and not isinstance(retries, bool) and retries > 0:
+                retry_count += retries
+            prompt_t = telemetry.get("prompt_tokens")
+            eval_t = telemetry.get("eval_tokens")
+            if (
+                isinstance(prompt_t, int) and not isinstance(prompt_t, bool)
+                and isinstance(eval_t, int) and not isinstance(eval_t, bool)
+            ):
+                token_samples += 1
+                total_prompt_tokens += prompt_t
+                total_eval_tokens += eval_t
+            inf_ms = telemetry.get("inference_duration_ms")
+            if isinstance(inf_ms, (int, float)) and not isinstance(inf_ms, bool):
+                inference_durations.append(float(inf_ms))
+            wait_ms = telemetry.get("queue_wait_ms")
+            if isinstance(wait_ms, (int, float)) and not isinstance(wait_ms, bool):
+                queue_waits.append(float(wait_ms))
+        return {
+            "sample_count": sample_count,
+            "completed_count": completed_count,
+            "failed_count": failed_count,
+            "retrying_count": retrying_count,
+            "token_samples": token_samples,
+            "total_prompt_tokens": total_prompt_tokens,
+            "total_eval_tokens": total_eval_tokens,
+            "avg_inference_duration_ms": (
+                round(sum(inference_durations) / len(inference_durations), 2)
+                if inference_durations else None
+            ),
+            "avg_queue_wait_ms": (
+                round(sum(queue_waits) / len(queue_waits), 2)
+                if queue_waits else None
+            ),
+            "retry_count": retry_count,
+            "error_counts": error_counts,
+            "prompt_version": latest_prompt_version,
+            "schema_version": latest_schema_version,
+        }
 
     def investigation_queue_depth(self):
         with self.lock, self.connect() as connection:
@@ -1222,11 +1526,13 @@ class IncidentDatabase:
             )
 
     def claim_investigation(self, max_attempts):
+        """Atomically claim one eligible queue item across threads/processes."""
         now = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
         with self.lock, self.connect() as connection:
+            connection.execute("BEGIN IMMEDIATE")
             row = connection.execute(
                 """
-                SELECT * FROM investigations
+                SELECT id FROM investigations
                 WHERE (status = 'pending' OR (status = 'failed' AND attempts < ?))
                   AND (next_retry_at IS NULL OR next_retry_at <= ?)
                 ORDER BY id ASC LIMIT 1
@@ -1235,15 +1541,19 @@ class IncidentDatabase:
             ).fetchone()
             if row is None:
                 return None
-            connection.execute(
+            cursor = connection.execute(
                 """
                 UPDATE investigations
                 SET status = 'processing', attempts = attempts + 1, error_details = NULL,
                     updated_at = ?
                 WHERE id = ?
+                  AND (status = 'pending' OR (status = 'failed' AND attempts < ?))
+                  AND (next_retry_at IS NULL OR next_retry_at <= ?)
                 """,
-                (now, row["id"]),
+                (now, row["id"], max_attempts, now),
             )
+            if cursor.rowcount != 1:
+                return None
             claimed = connection.execute(
                 "SELECT * FROM investigations WHERE id = ?", (row["id"],)
             ).fetchone()
@@ -1266,7 +1576,9 @@ class IncidentDatabase:
                 ),
             )
 
-    def fail_investigation(self, investigation_id, error_details, retry_delay_seconds, max_attempts):
+    def fail_investigation(
+        self, investigation_id, error_details, retry_delay_seconds, max_attempts, telemetry=None
+    ):
         now_dt = datetime.now(timezone.utc)
         now = now_dt.strftime("%Y-%m-%dT%H:%M:%SZ")
         with self.lock, self.connect() as connection:
@@ -1280,11 +1592,116 @@ class IncidentDatabase:
                     now_dt.timestamp() + retry_delay_seconds, timezone.utc
                 ).strftime("%Y-%m-%dT%H:%M:%SZ")
                 status = "failed"
-            connection.execute(
+            if isinstance(telemetry, dict):
+                record = dict(telemetry)
+                record["outcome"] = "retrying" if retry_at is not None else "failed"
+                connection.execute(
+                    """
+                    UPDATE investigations
+                    SET status = ?, error_details = ?, next_retry_at = ?,
+                        structured_json = ?, updated_at = ?
+                    WHERE id = ?
+                    """,
+                    (
+                        status, error_details[:1000], retry_at,
+                        json.dumps({"telemetry": record}), now, investigation_id,
+                    ),
+                )
+            else:
+                connection.execute(
+                    """
+                    UPDATE investigations
+                    SET status = ?, error_details = ?, next_retry_at = ?, updated_at = ?
+                    WHERE id = ?
+                    """,
+                    (status, error_details[:1000], retry_at, now, investigation_id),
+                )
+
+    def health_check(self):
+        """Verify SQLite connectivity for readiness probes."""
+        with self.lock, self.connect() as connection:
+            row = connection.execute("SELECT 1").fetchone()
+            return bool(row and row[0] == 1)
+
+    def record_security_audit(self, event: dict):
+        """Persist a bounded security audit event (never store secrets or bodies)."""
+        now_dt = datetime.now(timezone.utc)
+        occurred_at = event.get("occurred_at") or now_dt.strftime("%Y-%m-%dT%H:%M:%SZ")
+        retention_days = max(
+            1, int(os.getenv("SECURITY_AUDIT_RETENTION_DAYS", "30"))
+        )
+        max_rows = max(100, int(os.getenv("SECURITY_AUDIT_MAX_ROWS", "50000")))
+        cutoff = datetime.fromtimestamp(
+            now_dt.timestamp() - retention_days * 86400, timezone.utc
+        ).strftime("%Y-%m-%dT%H:%M:%SZ")
+        with self.lock, self.connect() as connection:
+            cursor = connection.execute(
                 """
-                UPDATE investigations
-                SET status = ?, error_details = ?, next_retry_at = ?, updated_at = ?
-                WHERE id = ?
+                INSERT INTO security_audit_events (
+                    occurred_at, event_type, outcome, request_id,
+                    method, route, status_code, client_ip, key_fingerprint
+                )
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
-                (status, error_details[:1000], retry_at, now, investigation_id),
+                (
+                    occurred_at,
+                    str(event.get("event_type", "unknown"))[:40],
+                    str(event.get("outcome", "unknown"))[:40],
+                    str(event.get("request_id", "-"))[:64],
+                    str(event.get("method", ""))[:16],
+                    str(event.get("route", "unmatched"))[:160],
+                    int(event.get("status_code", 0)),
+                    str(event.get("client_ip", "unknown"))[:64],
+                    str(event.get("key_fingerprint"))[:16]
+                    if event.get("key_fingerprint") is not None
+                    else None,
+                ),
             )
+            event_id = cursor.lastrowid
+            if event_id % 100 == 0:
+                connection.execute(
+                    "DELETE FROM security_audit_events WHERE occurred_at < ?",
+                    (cutoff,),
+                )
+                connection.execute(
+                    """
+                    DELETE FROM security_audit_events
+                    WHERE id <= (
+                        SELECT id FROM security_audit_events
+                        ORDER BY id DESC
+                        LIMIT 1 OFFSET ?
+                    )
+                    """,
+                    (max_rows,),
+                )
+            return event_id
+
+    def list_security_audit(self, limit: int = 50, offset: int = 0, event_type: str = None):
+        """Return recent security audit events newest-first with pagination cap."""
+        bounded_limit = max(1, min(500, int(limit)))
+        bounded_offset = max(0, min(10_000, int(offset)))
+        with self.lock, self.connect() as connection:
+            if event_type:
+                rows = connection.execute(
+                    """
+                    SELECT id, occurred_at, event_type, outcome, request_id,
+                           method, route, status_code, client_ip, key_fingerprint
+                    FROM security_audit_events
+                    WHERE event_type = ?
+                    ORDER BY id DESC
+                    LIMIT ? OFFSET ?
+                    """,
+                    (event_type, bounded_limit, bounded_offset),
+                ).fetchall()
+            else:
+                rows = connection.execute(
+                    """
+                    SELECT id, occurred_at, event_type, outcome, request_id,
+                           method, route, status_code, client_ip, key_fingerprint
+                    FROM security_audit_events
+                    ORDER BY id DESC
+                    LIMIT ? OFFSET ?
+                    """,
+                    (bounded_limit, bounded_offset),
+                ).fetchall()
+            return [dict(row) for row in rows]
