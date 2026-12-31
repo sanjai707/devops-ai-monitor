@@ -112,7 +112,7 @@ test('dashboard incident actions and approved evidence follow-up use the browser
       context_compaction: {
         schema_version: 'context-compaction-v1',
         deterministic: true,
-        token_estimator: 'utf8_bytes_div_4_ceil',
+        token_estimator: 'char-div-4',
         total_token_budget: 4000,
         estimated_tokens_before: 2480,
         estimated_tokens_after: 1120,

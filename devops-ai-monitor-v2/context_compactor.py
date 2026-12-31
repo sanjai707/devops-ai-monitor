@@ -19,7 +19,7 @@ import re
 from evidence_engine import build_evidence_facts
 
 COMPACTION_SCHEMA_VERSION = "context-compaction-v1"
-TOKEN_ESTIMATOR_NAME = "utf8_bytes_div_4_ceil"
+TOKEN_ESTIMATOR_NAME = "char-div-4"
 
 DEFAULT_SOURCE_CAPS = {
     "incident": None,
