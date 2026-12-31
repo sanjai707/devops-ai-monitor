@@ -2,6 +2,7 @@ import { expect, test } from '@playwright/test'
 
 test('dashboard incident actions and approved evidence follow-up use the browser API flow', async ({ page }) => {
   const calls: Array<{ method: string; path: string; body?: unknown }> = []
+  const requestedPaths: string[] = []
   let incident: Record<string, unknown> = {
     id: 1,
     fingerprint: 'browser-test',
@@ -150,6 +151,7 @@ test('dashboard incident actions and approved evidence follow-up use the browser
     const url = new URL(request.url())
     const path = url.pathname.replace(/^\/api/, '')
     const method = request.method()
+    requestedPaths.push(path)
     let body: unknown
     try {
       body = request.postDataJSON()
@@ -171,6 +173,9 @@ test('dashboard incident actions and approved evidence follow-up use the browser
         docker: { connected: true, error: null },
         ollama: { connected: true, url: 'http://ollama', model: 'qwen2.5:3b' },
       })
+    }
+    if (path === '/containers/fleet-snapshot') {
+      return json({ containers: [], diagnostics: {}, metrics: {}, errors: {} })
     }
     if (path === '/containers' || path.startsWith('/containers?')) return json([])
     if (path === '/monitor/status') {
@@ -272,6 +277,7 @@ test('dashboard incident actions and approved evidence follow-up use the browser
 
 test('deep-linked views, container/incident filters & sort, metric time ranges, and slow-model UX', async ({ page }) => {
   const metricRangeCalls: number[] = []
+  const requestedPaths: string[] = []
   let investigatePostCount = 0
   const pendingSince = new Date(Date.now() - 42_000).toISOString()
 
@@ -342,11 +348,15 @@ test('deep-linked views, container/incident filters & sort, metric time ranges, 
     const url = new URL(request.url())
     const path = url.pathname.replace(/^\/api/, '')
     const method = request.method()
+    requestedPaths.push(path)
     const json = (data: unknown, status = 200) =>
       route.fulfill({ status, contentType: 'application/json', body: JSON.stringify(data) })
 
     if (path === '/health') {
       return json({ api: 'ok', docker: { connected: true }, ollama: { connected: true, model: 'qwen2.5:3b' } })
+    }
+    if (path === '/containers/fleet-snapshot') {
+      return json({ containers, diagnostics: diagnosticsById, metrics: metricsById, errors: {} })
     }
     if (path === '/containers') return json(containers)
     if (path === '/monitor/status') {
@@ -379,6 +389,35 @@ test('deep-linked views, container/incident filters & sort, metric time ranges, 
           max_restart_count: null,
           counter_resets: 0,
         },
+        rollup: {
+          schema_version: 'metric-rollup-v1',
+          sample_count: 12,
+          poll_interval_seconds: 10,
+          gap_threshold_seconds: 30,
+          first_sample_at: pendingSince,
+          last_sample_at: pendingSince,
+          metrics: {
+            cpu_percent: { min: 10, max: 94, avg: 38.5, p95: 94, last: 82.4, sample_count: 12 },
+            memory_percent: { min: 40, max: 62, avg: 50.2, p95: 62, last: 50, sample_count: 12 },
+            network_rx_rate_bytes_per_sec: null,
+            network_tx_rate_bytes_per_sec: null,
+          },
+          gaps: [],
+          gap_count: 1,
+          counter_resets: 0,
+          interpolation: 'none',
+        },
+        baseline_shadow: {
+          schema_version: 'baseline-shadow-v1',
+          method: 'rolling_median_mad',
+          mode: 'shadow_only',
+          affects_alerting: false,
+          status: 'evaluated',
+          sample_count: 12,
+          min_samples_required: 7,
+          fields: {},
+          any_would_flag: true,
+        },
       })
     }
     if (path === '/incidents') return json(incidents)
@@ -405,6 +444,12 @@ test('deep-linked views, container/incident filters & sort, metric time ranges, 
   await expect(page.getByRole('button', { name: 'Show last 24 hours' })).toHaveAttribute('aria-pressed', 'true')
   await expect.poll(() => metricRangeCalls.includes(1440)).toBeTruthy()
   await expect(page.getByText(/No persisted metric samples were recorded/i)).toBeVisible()
+  await expect(page.getByLabel('Metric rollup summary')).toBeVisible()
+  await expect(page.getByText('38.5% / 94.0% / 94.0%')).toBeVisible()
+  await expect(page.getByText('deviation noted')).toBeVisible()
+  // Verify batched fleet-snapshot polling replaced per-container fan-out requests.
+  expect(requestedPaths.includes('/containers/fleet-snapshot')).toBeTruthy()
+  expect(requestedPaths.some((p) => /^\/containers\/[^/]+\/(metrics|diagnostics)$/.test(p))).toBeFalsy()
 
   // Sort check: cpu_desc places zeta-worker (82.4%) before alpha-api (12.1%)
   const containerRows = page.locator('tbody tr')

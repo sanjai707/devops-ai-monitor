@@ -27,6 +27,27 @@ def build_evidence_facts(evidence_inventory):
             if field in {"status", "health_status", "action", "started_at", "finished_at", "type", "severity", "title"} and not isinstance(value, str):
                 continue
             facts.append({"evidence_id": evidence_id, "source_type": source_type, "field": field, "value": value})
+        if source_type == "metric_rollup":
+            rollup = payload.get("rollup") if isinstance(payload.get("rollup"), dict) else {}
+            metrics_map = rollup.get("metrics") if isinstance(rollup.get("metrics"), dict) else {}
+            for metric_name, prefix in (("cpu_percent", "cpu"), ("memory_percent", "memory")):
+                stats = metrics_map.get(metric_name)
+                if isinstance(stats, dict):
+                    for stat_key in ("min", "max", "avg", "p95"):
+                        val = stats.get(stat_key)
+                        if isinstance(val, (int, float)) and not isinstance(val, bool):
+                            facts.append({"evidence_id": evidence_id, "source_type": source_type, "field": f"{prefix}_{stat_key}", "value": val})
+            for count_field in ("sample_count", "gap_count", "counter_resets"):
+                val = rollup.get(count_field)
+                if isinstance(val, int) and not isinstance(val, bool):
+                    facts.append({"evidence_id": evidence_id, "source_type": source_type, "field": count_field, "value": val})
+            shadow = payload.get("baseline_shadow") if isinstance(payload.get("baseline_shadow"), dict) else {}
+            if shadow.get("status") == "evaluated":
+                shadow_fields = shadow.get("fields") if isinstance(shadow.get("fields"), dict) else {}
+                for metric_name, prefix in (("cpu_percent", "cpu"), ("memory_percent", "memory")):
+                    entry = shadow_fields.get(metric_name)
+                    if isinstance(entry, dict) and isinstance(entry.get("would_flag"), bool):
+                        facts.append({"evidence_id": evidence_id, "source_type": source_type, "field": f"shadow_{prefix}_would_flag", "value": entry["would_flag"]})
         if source_type == "docker_event" and isinstance(payload.get("attributes"), dict):
             for field in ("exitCode", "health_status"):
                 value = payload["attributes"].get(field)

@@ -41,6 +41,7 @@ from docker_event_collector import DockerEventCollector
 from incident_manager import IncidentManager
 from monitor import DockerMonitor
 from evaluation import run_evaluation
+from metric_analytics import compute_metric_rollup, compute_shadow_baseline
 from providers import DockerProvider, KubernetesProvider, ProviderOperationError
 from providers.base import unconfigured_provider_status
 from telemetry import configure_telemetry, get_telemetry_status
@@ -871,6 +872,51 @@ def list_containers(all: bool = Query(default=True, description="Include stopped
     finally:
         client.close()
 
+@app.get("/containers/fleet-snapshot")
+def fleet_snapshot(all: bool = Query(default=True, description="Include stopped containers")):
+    """Return container inventory, diagnostics, and running metrics in one batched call."""
+    client = docker_client()
+    try:
+        items = client.containers.list(all=all)
+        containers = []
+        diagnostics = {}
+        metrics = {}
+        errors = {}
+        for c in items:
+            cid = c.short_id
+            containers.append({
+                "id": cid,
+                "name": c.name,
+                "image": container_image_name(c),
+                "status": c.status,
+            })
+            try:
+                c.reload()
+                diagnostics[cid] = diagnostic_snapshot(c)
+            except Exception as exc:
+                diagnostics[cid] = None
+                errors[cid] = f"diagnostics_unavailable:{type(exc).__name__}"
+            if c.status == "running":
+                try:
+                    metrics[cid] = container_metrics(c)
+                except HTTPException as exc:
+                    metrics[cid] = None
+                    errors[cid] = f"metrics_unavailable:{exc.status_code}"
+                except Exception as exc:
+                    metrics[cid] = None
+                    errors[cid] = f"metrics_unavailable:{type(exc).__name__}"
+            else:
+                metrics[cid] = None
+        return {
+            "containers": containers,
+            "diagnostics": diagnostics,
+            "metrics": metrics,
+            "errors": errors,
+        }
+    finally:
+        client.close()
+
+
 @app.get("/containers/{container_id}/diagnostics")
 def container_diagnostics(container_id: str):
     """Return Docker state metadata without changing the container."""
@@ -908,11 +954,19 @@ def container_metric_history(
         container_id, start_at, end_at, limit
     )
     summary = incident_database.metric_summary(container_id, start_at, end_at)
+    window = {"start": start_at, "end": end_at, "minutes": minutes}
+    poll_interval = max(1, int(os.getenv("MONITOR_POLL_INTERVAL_SECONDS", "10")))
+    rollup = compute_metric_rollup(
+        history, window=window, poll_interval_seconds=poll_interval
+    )
+    baseline_shadow = compute_shadow_baseline(history)
     return {
         "container_id": container_id,
-        "window": {"start": start_at, "end": end_at, "minutes": minutes},
+        "window": window,
         "samples": history,
         "summary": summary,
+        "rollup": rollup,
+        "baseline_shadow": baseline_shadow,
     }
 
 @app.get("/monitor/status")

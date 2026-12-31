@@ -2,6 +2,7 @@ import type {
   Container,
   ContainerDiagnostics,
   ContainerMetrics,
+  FleetSnapshotResponse,
   HealthResponse,
   Incident,
   Investigation,
@@ -46,6 +47,8 @@ export const api = {
     request<HealthResponse>('/health', { signal }),
   containers: (signal?: AbortSignal) =>
     request<Container[]>('/containers?all=true', { signal }),
+  fleetSnapshot: (signal?: AbortSignal) =>
+    request<FleetSnapshotResponse>('/containers/fleet-snapshot?all=true', { signal }),
   diagnostics: (containerId: string, signal?: AbortSignal) =>
     request<ContainerDiagnostics>(`/containers/${encodeURIComponent(containerId)}/diagnostics`, { signal }),
   metrics: (containerId: string, signal?: AbortSignal) =>

@@ -352,6 +352,74 @@ export type PersistedMetricSample = {
   health_status: string | null
 }
 
+export type MetricRollupStats = {
+  min: number
+  max: number
+  avg: number
+  p95: number
+  last: number
+  sample_count: number
+}
+
+export type MetricGap = {
+  from_timestamp: string
+  to_timestamp: string
+  elapsed_seconds: number
+  expected_interval_seconds: number
+  missed_samples_estimate: number
+  rate_suppressed: boolean
+}
+
+export type MetricRollup = {
+  schema_version: string
+  window?: { start: string; end: string; minutes?: number } | null
+  sample_count: number
+  poll_interval_seconds: number
+  gap_threshold_seconds: number
+  first_sample_at: string | null
+  last_sample_at: string | null
+  metrics: {
+    cpu_percent: MetricRollupStats | null
+    memory_percent: MetricRollupStats | null
+    network_rx_rate_bytes_per_sec: MetricRollupStats | null
+    network_tx_rate_bytes_per_sec: MetricRollupStats | null
+  }
+  gaps: MetricGap[]
+  gap_count: number
+  counter_resets: number
+  interpolation: string
+}
+
+export type BaselineShadow = {
+  schema_version: string
+  method: string
+  mode: string
+  affects_alerting: boolean
+  status: 'evaluated' | 'insufficient_history' | string
+  sample_count: number
+  latest_observed_at?: string | null
+  min_samples_required: number
+  fields: Record<string, {
+    status: string
+    baseline_sample_count?: number
+    median?: number
+    mad?: number
+    latest?: number
+    delta?: number
+    modified_z?: number | null
+    z_threshold?: number
+    would_flag: boolean
+  }>
+  any_would_flag: boolean
+}
+
+export type FleetSnapshotResponse = {
+  containers: Container[]
+  diagnostics: Record<string, ContainerDiagnostics | null>
+  metrics: Record<string, ContainerMetrics | null>
+  errors: Record<string, string>
+}
+
 export type MetricHistoryResponse = {
   container_id: string
   window: { start: string; end: string; minutes: number }
@@ -367,6 +435,8 @@ export type MetricHistoryResponse = {
     max_restart_count: number | null
     counter_resets: number
   }
+  rollup?: MetricRollup | null
+  baseline_shadow?: BaselineShadow | null
 }
 
 export type KnowledgeRecord = {

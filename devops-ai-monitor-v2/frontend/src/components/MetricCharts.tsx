@@ -233,6 +233,45 @@ export function MetricCharts({
         <CurrentValue icon={ArrowDownToLine} label="Network received" value={available ? formatBytes(rx) : 'Unavailable'} tone="green" />
         <CurrentValue icon={ArrowUpFromLine} label="Network sent" value={available ? formatBytes(tx) : 'Unavailable'} tone="amber" />
       </div>
+      {windowMatches && persistedHistory?.rollup && persistedHistory.rollup.sample_count > 0 && (
+        <div className="rollup-strip" aria-label="Metric rollup summary">
+          <span className="rollup-label">Rollup ({persistedHistory.rollup.sample_count} samples)</span>
+          {persistedHistory.rollup.metrics.cpu_percent && (
+            <span className="rollup-chip">
+              <span>CPU avg/p95/max</span>
+              <strong>
+                {formatPercent(persistedHistory.rollup.metrics.cpu_percent.avg)} / {formatPercent(persistedHistory.rollup.metrics.cpu_percent.p95)} / {formatPercent(persistedHistory.rollup.metrics.cpu_percent.max)}
+              </strong>
+            </span>
+          )}
+          {persistedHistory.rollup.metrics.memory_percent && (
+            <span className="rollup-chip">
+              <span>Mem avg/p95/max</span>
+              <strong>
+                {formatPercent(persistedHistory.rollup.metrics.memory_percent.avg)} / {formatPercent(persistedHistory.rollup.metrics.memory_percent.p95)} / {formatPercent(persistedHistory.rollup.metrics.memory_percent.max)}
+              </strong>
+            </span>
+          )}
+          <span className={`rollup-chip ${persistedHistory.rollup.gap_count > 0 ? 'rollup-chip-warn' : ''}`}>
+            <span>Gaps</span>
+            <strong>{persistedHistory.rollup.gap_count}</strong>
+          </span>
+          <span className={`rollup-chip ${persistedHistory.rollup.counter_resets > 0 ? 'rollup-chip-warn' : ''}`}>
+            <span>Resets</span>
+            <strong>{persistedHistory.rollup.counter_resets}</strong>
+          </span>
+          {persistedHistory.baseline_shadow && (
+            <span className="rollup-chip">
+              <span>Shadow baseline</span>
+              <strong>
+                {persistedHistory.baseline_shadow.status === 'evaluated'
+                  ? (persistedHistory.baseline_shadow.any_would_flag ? 'deviation noted' : 'within band')
+                  : 'warming up'}
+              </strong>
+            </span>
+          )}
+        </div>
+      )}
       {historyError && (
         <div className="inline-notice notice-error" role="alert">
           Metric history API error for {rangeDescription}: {historyError}.

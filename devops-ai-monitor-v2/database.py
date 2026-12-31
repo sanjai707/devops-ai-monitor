@@ -637,18 +637,23 @@ class IncidentDatabase:
                         sample["observed_at"].replace("Z", "+00:00")
                     )
                     elapsed = (current_time - previous_time).total_seconds()
+                    poll_interval = max(
+                        1.0, float(os.getenv("MONITOR_POLL_INTERVAL_SECONDS", "10"))
+                    )
+                    max_rate_interval = max(30.0, poll_interval * 3.0)
+                    in_gap = elapsed > max_rate_interval
                     rx = sample.get("network_rx_bytes")
                     tx = sample.get("network_tx_bytes")
                     if elapsed > 0 and rx is not None and previous["network_rx_bytes"] is not None:
-                        if rx >= previous["network_rx_bytes"]:
+                        if rx < previous["network_rx_bytes"]:
+                            counter_reset = 1
+                        elif not in_gap:
                             rx_rate = round((rx - previous["network_rx_bytes"]) / elapsed, 3)
-                        else:
-                            counter_reset = 1
                     if elapsed > 0 and tx is not None and previous["network_tx_bytes"] is not None:
-                        if tx >= previous["network_tx_bytes"]:
-                            tx_rate = round((tx - previous["network_tx_bytes"]) / elapsed, 3)
-                        else:
+                        if tx < previous["network_tx_bytes"]:
                             counter_reset = 1
+                        elif not in_gap:
+                            tx_rate = round((tx - previous["network_tx_bytes"]) / elapsed, 3)
                 except (TypeError, ValueError):
                     rx_rate = None
                     tx_rate = None
@@ -1328,6 +1333,16 @@ class IncidentDatabase:
         item["context_compaction"] = (
             parsed.get("context_compaction")
             if isinstance(parsed, dict) and isinstance(parsed.get("context_compaction"), dict)
+            else None
+        )
+        item["metric_rollup"] = (
+            parsed.get("metric_rollup")
+            if isinstance(parsed, dict) and isinstance(parsed.get("metric_rollup"), dict)
+            else None
+        )
+        item["baseline_shadow"] = (
+            parsed.get("baseline_shadow")
+            if isinstance(parsed, dict) and isinstance(parsed.get("baseline_shadow"), dict)
             else None
         )
         return item

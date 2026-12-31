@@ -1,14 +1,22 @@
-import { useEffect, useState } from 'react'
+import { useCallback, useEffect, useState } from 'react'
 import { api } from '../services/api'
-import type { Container, ContainerMetrics, MetricPoint } from '../types/api'
+import type { Container, ContainerDiagnostics, ContainerMetrics, MetricPoint } from '../types/api'
 
 const HISTORY_LIMIT = 48
 
-export function useMetrics(containers: Container[], containerKey: string) {
+export function useFleetSnapshot(pollIntervalMs = 7000) {
+  const [containers, setContainers] = useState<Container[] | null>(null)
+  const [diagnostics, setDiagnostics] = useState<Record<string, ContainerDiagnostics | null>>({})
   const [metrics, setMetrics] = useState<Record<string, ContainerMetrics | null>>({})
   const [history, setHistory] = useState<Record<string, MetricPoint[]>>({})
   const [loading, setLoading] = useState(true)
+  const [error, setError] = useState<string | null>(null)
   const [lastUpdated, setLastUpdated] = useState<number | null>(null)
+  const [refreshTick, setRefreshTick] = useState(0)
+
+  const refresh = useCallback(() => {
+    setRefreshTick((tick) => tick + 1)
+  }, [])
 
   useEffect(() => {
     let cancelled = false
@@ -17,41 +25,48 @@ export function useMetrics(containers: Container[], containerKey: string) {
 
     const poll = async () => {
       controller = new AbortController()
-      const running = containers.filter((container) => container.status === 'running')
-      const results: Array<readonly [string, ContainerMetrics | null]> = []
-      for (const container of running) {
-        try {
-          results.push([container.id, await api.metrics(container.id, controller.signal)])
-        } catch {
-          results.push([container.id, null])
-        }
-      }
-
-      if (!cancelled) {
-        const next: Record<string, ContainerMetrics | null> = {}
-        for (const [id, value] of results) next[id] = value
-        setMetrics(next)
+      try {
+        const snapshot = await api.fleetSnapshot(controller.signal)
+        if (cancelled) return
         const timestamp = Date.now()
+        const runningIds = new Set(
+          snapshot.containers
+            .filter((container) => container.status.toLowerCase() === 'running')
+            .map((container) => container.id),
+        )
+        const nextMetrics: Record<string, ContainerMetrics | null> = {}
+        for (const container of snapshot.containers) {
+          if (runningIds.has(container.id)) {
+            nextMetrics[container.id] = snapshot.metrics[container.id] ?? null
+          }
+        }
+        setContainers(snapshot.containers)
+        setDiagnostics(snapshot.diagnostics || {})
+        setMetrics(nextMetrics)
         setHistory((previous) => {
-          const updated = { ...previous }
-          for (const container of running) {
+          const updated: Record<string, MetricPoint[]> = {}
+          for (const container of snapshot.containers) {
+            if (!runningIds.has(container.id)) continue
             updated[container.id] = [
               ...(previous[container.id] || []),
-              { timestamp, metrics: next[container.id] ?? null },
+              { timestamp, metrics: nextMetrics[container.id] ?? null },
             ].slice(-HISTORY_LIMIT)
           }
           return updated
         })
+        setError(null)
         setLastUpdated(timestamp)
-        setLoading(false)
-        timeout = setTimeout(poll, 7000)
+      } catch (err) {
+        if (cancelled || (err instanceof DOMException && err.name === 'AbortError')) return
+        setError(err instanceof Error ? err.message : 'Unable to fetch fleet snapshot')
+      } finally {
+        if (!cancelled) {
+          setLoading(false)
+          timeout = setTimeout(poll, pollIntervalMs)
+        }
       }
     }
 
-    setMetrics((current) => {
-      const runningIds = new Set(containers.filter((container) => container.status === 'running').map((item) => item.id))
-      return Object.fromEntries(Object.entries(current).filter(([id]) => runningIds.has(id)))
-    })
     void poll()
 
     return () => {
@@ -59,8 +74,7 @@ export function useMetrics(containers: Container[], containerKey: string) {
       controller?.abort()
       if (timeout) clearTimeout(timeout)
     }
-  // containerKey changes only when the running inventory changes, not on each parent render.
-  }, [containerKey])
+  }, [pollIntervalMs, refreshTick])
 
-  return { metrics, history, loading, lastUpdated }
+  return { containers, diagnostics, metrics, history, loading, error, lastUpdated, refresh }
 }

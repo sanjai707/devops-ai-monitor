@@ -29,12 +29,11 @@ import { KnowledgeCenter } from './components/KnowledgeCenter'
 import { MetricCard } from './components/MetricCard'
 import { MetricCharts } from './components/MetricCharts'
 import { StatusBadge } from './components/StatusBadge'
-import { useMetrics } from './hooks/useMetrics'
+import { useFleetSnapshot } from './hooks/useMetrics'
 import { usePolling } from './hooks/usePolling'
 import { useTheme, type ThemePreference } from './hooks/useTheme'
 import { api } from './services/api'
 import type {
-  ContainerDiagnostics,
   Investigation,
   MetricHistoryResponse,
   FollowupActionId,
@@ -66,7 +65,6 @@ function asContainerSortKey(value: string): ContainerSortKey {
 export default function App() {
   const { preference: themePreference, resolvedTheme, setPreference: setThemePreference } = useTheme()
   const loadHealth = useCallback((signal: AbortSignal) => api.health(signal), [])
-  const loadContainers = useCallback((signal: AbortSignal) => api.containers(signal), [])
   const loadMonitor = useCallback((signal: AbortSignal) => api.monitorStatus(signal), [])
   const loadIncidents = useCallback((signal: AbortSignal) => api.incidents(signal), [])
   const loadInvestigations = useCallback((signal: AbortSignal) => api.investigations(signal), [])
@@ -74,33 +72,21 @@ export default function App() {
   const loadKnowledge = useCallback((signal: AbortSignal) => api.knowledge(signal), [])
 
   const healthState = usePolling(loadHealth, 10_000)
-  const containersState = usePolling(loadContainers, 10_000)
+  const fleetState = useFleetSnapshot(7_000)
   const monitorState = usePolling(loadMonitor, 10_000)
   const incidentsState = usePolling(loadIncidents, 10_000)
   const investigationsState = usePolling(loadInvestigations, 10_000)
   const queueState = usePolling(loadInvestigationStatus, 5_000)
   const knowledgeState = usePolling(loadKnowledge, 15_000)
 
-  const containers = containersState.data || []
+  const containers = fleetState.containers || []
   const incidents = incidentsState.data || []
   const investigations = investigationsState.data || []
   const runningContainers = containers.filter((container) => container.status.toLowerCase() === 'running')
   const containerKey = containers.map((container) => `${container.id}:${container.status}`).join('|')
-  const metricState = useMetrics(containers, containerKey)
-
-  const diagnosticsLoader = useCallback(async (signal: AbortSignal) => {
-    const records = await Promise.all(
-      containers.map(async (container) => {
-        try {
-          return [container.id, await api.diagnostics(container.id, signal)] as const
-        } catch {
-          return [container.id, null] as const
-        }
-      }),
-    )
-    return Object.fromEntries(records) as Record<string, ContainerDiagnostics | null>
-  }, [containerKey])
-  const diagnosticsState = usePolling(diagnosticsLoader, 10_000, [containerKey])
+  const containersState = fleetState
+  const metricState = fleetState
+  const diagnosticsState = { data: fleetState.diagnostics }
 
   const [initialRoute] = useState(() => parseHashRoute(window.location.hash))
   const [activeView, setActiveView] = useState<ViewId>(initialRoute.view)
@@ -549,14 +535,14 @@ export default function App() {
                 <MetricCard
                   headline
                   label="Fleet availability"
-                  value={containersState.loading && !containersState.data ? '—' : fleetHealthPct}
+                  value={containersState.loading && !containersState.containers ? '—' : fleetHealthPct}
                   detail={`${healthyRunning} of ${containers.length} healthy`}
                   trend={selectedContainer ? `${selectedContainer.name} CPU` : undefined}
                   sparkline={cpuSparkline}
                   icon={CheckCircle2}
                   tone={unhealthyCount > 0 ? 'amber' : 'green'}
                 />
-                <MetricCard label="Containers" value={containersState.loading && !containersState.data ? '—' : containers.length} detail={`${runningContainers.length} running · ${stoppedCount} stopped`} icon={ContainerIcon} tone="neutral" />
+                <MetricCard label="Containers" value={containersState.loading && !containersState.containers ? '—' : containers.length} detail={`${runningContainers.length} running · ${stoppedCount} stopped`} icon={ContainerIcon} tone="neutral" />
                 <MetricCard label="Stopped" value={stoppedCount} detail="Not running" icon={Box} tone={stoppedCount > 0 ? 'amber' : 'neutral'} />
                 <MetricCard label="Unhealthy" value={unhealthyCount} detail="Failing probe" icon={AlertTriangle} tone={unhealthyCount > 0 ? 'red' : 'neutral'} />
                 <MetricCard label="Active incidents" value={activeIncidents.length} detail="Open or in review" icon={ShieldAlert} tone={activeIncidents.length > 0 ? 'amber' : 'neutral'} />
