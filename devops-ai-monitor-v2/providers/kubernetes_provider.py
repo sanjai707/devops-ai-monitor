@@ -833,7 +833,13 @@ class KubernetesProvider(InfrastructureProvider):
 
     def _get_text(self, path: str, params: Optional[dict] = None, operation: str = "read") -> tuple[str, bool]:
         """Issue a strictly read-only, allowlisted HTTP GET text request capped by bytes."""
-        response = self._raw_get(path, accept="text/plain", params=params, operation=operation)
+        # Kubernetes apiserver can return HTTP 406 for bare Accept: text/plain on pod/log.
+        response = self._raw_get(
+            path,
+            accept="text/plain, application/json;q=0.9, */*;q=0.8",
+            params=params,
+            operation=operation,
+        )
         raw_content = getattr(response, "content", None)
         if isinstance(raw_content, (bytes, bytearray)):
             raw_bytes = bytes(raw_content)

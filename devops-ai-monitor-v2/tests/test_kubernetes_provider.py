@@ -772,6 +772,9 @@ class KubernetesProviderTests(unittest.TestCase):
             self.assertEqual(logs_tail["line_count"], 5)
             self.assertNotIn("mock-phase9d-log-marker", logs_tail["logs"])
             self.assertIn("[REDACTED]", logs_tail["logs"])
+            log_call = next(c for c in calls if c["url"].endswith("/pods/api-0/log"))
+            self.assertIn("text/plain", log_call["headers"]["Accept"])
+            self.assertIn("*/*", log_call["headers"]["Accept"])
 
             logs_bytes = provider.get_logs("apps/api-0", {"tail": 50, "max_bytes": 100})
             self.assertTrue(logs_bytes["truncated"])
