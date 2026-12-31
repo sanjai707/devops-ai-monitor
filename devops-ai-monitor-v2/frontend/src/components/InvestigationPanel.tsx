@@ -1,15 +1,136 @@
-import { AlertTriangle, BrainCircuit, ClipboardCheck, Clock, FileSearch, ListChecks, RotateCw, ShieldCheck } from 'lucide-react'
+import { AlertTriangle, BrainCircuit, ClipboardCheck, Clock, FileSearch, Gauge, Layers, ListChecks, RotateCw, ShieldCheck } from 'lucide-react'
 import { useEffect, useState } from 'react'
 import type {
+  EvidenceCoverage,
   Incident,
   Investigation,
   InvestigationRecommendation,
   InvestigationFollowup,
   InvestigationStatus,
+  InvestigationTelemetry,
   FollowupActionId,
 } from '../types/api'
 import { formatDate } from '../utils/format'
 import { StatusBadge } from './StatusBadge'
+
+const COVERAGE_SOURCE_LABELS: Record<string, string> = {
+  incident: 'Incident',
+  inspection: 'Inspect',
+  metric: 'Metrics',
+  docker_event: 'Events',
+  log: 'Logs',
+  operator_action: 'Operator',
+  knowledge: 'Knowledge',
+}
+
+function formatDurationMs(value: number | null | undefined): string {
+  if (typeof value !== 'number' || !Number.isFinite(value) || value < 0) return 'n/a'
+  if (value < 1000) return `${Math.round(value)}ms`
+  return `${(value / 1000).toFixed(1)}s`
+}
+
+function formatAgeSeconds(value: number | null | undefined): string {
+  if (typeof value !== 'number' || !Number.isFinite(value) || value < 0) return 'age n/a'
+  if (value < 60) return `${Math.round(value)}s`
+  if (value < 3600) return `${Math.round(value / 60)}m`
+  return `${(value / 3600).toFixed(1)}h`
+}
+
+function formatTokenSummary(telemetry: InvestigationTelemetry): string {
+  if (telemetry.prompt_tokens !== null && telemetry.eval_tokens !== null) {
+    return `${telemetry.prompt_tokens.toLocaleString()} in · ${telemetry.eval_tokens.toLocaleString()} out`
+  }
+  if (telemetry.prompt_tokens !== null) return `${telemetry.prompt_tokens.toLocaleString()} in · out n/a`
+  if (telemetry.eval_tokens !== null) return `in n/a · ${telemetry.eval_tokens.toLocaleString()} out`
+  return 'tokens n/a'
+}
+
+function TelemetryStrip({ telemetry }: { telemetry: InvestigationTelemetry }) {
+  return (
+    <div className="telemetry-strip" aria-label="Investigation run telemetry">
+      <span className="telemetry-strip-label"><Gauge size={13} aria-hidden="true" /> Run telemetry</span>
+      <span className="telemetry-chip"><span>Inference</span><strong>{formatDurationMs(telemetry.inference_duration_ms)}</strong></span>
+      <span className="telemetry-chip"><span>Queue wait</span><strong>{formatDurationMs(telemetry.queue_wait_ms)}</strong></span>
+      <span className="telemetry-chip"><span>Tokens</span><strong>{formatTokenSummary(telemetry)}</strong></span>
+      <span className="telemetry-chip"><span>Version</span><strong>{telemetry.prompt_version} · {telemetry.schema_version}</strong></span>
+      {telemetry.retry_count > 0 && (
+        <span className="telemetry-chip telemetry-chip-warn"><span>Retries</span><strong>{telemetry.retry_count} (attempt {telemetry.attempt})</strong></span>
+      )}
+      {telemetry.error_category && (
+        <span className="telemetry-chip telemetry-chip-error"><span>Error</span><strong>{telemetry.error_category.replaceAll('_', ' ')}</strong></span>
+      )}
+      <span className="telemetry-privacy">No raw prompts/logs stored</span>
+    </div>
+  )
+}
+
+function EvidenceCoverageStrip({ coverage }: { coverage: EvidenceCoverage }) {
+  const orderedSources = [...coverage.sources].sort((a, b) => {
+    const aNa = a.state === 'not_applicable' ? 1 : 0
+    const bNa = b.state === 'not_applicable' ? 1 : 0
+    return aNa - bNa
+  })
+  const notableReasons = orderedSources.filter((src) => src.reason && src.state !== 'collected' && src.state !== 'not_applicable')
+  return (
+    <section className="coverage-strip" aria-label="Evidence coverage">
+      <div className="coverage-strip-header">
+        <div className="coverage-strip-title">
+          <Layers size={14} aria-hidden="true" />
+          <strong>Evidence coverage</strong>
+          <span className={`coverage-badge coverage-${coverage.overall_state}`}>
+            {coverage.overall_state.replaceAll('_', ' ')}
+          </span>
+          <span className="coverage-ratio">
+            {coverage.collected_sources}/{coverage.applicable_sources} collected
+            {coverage.partial_sources > 0 ? ` · ${coverage.partial_sources} partial` : ''}
+            {coverage.stale_sources > 0 ? ` · ${coverage.stale_sources} stale` : ''}
+            {coverage.unavailable_sources > 0 ? ` · ${coverage.unavailable_sources} unavailable` : ''}
+          </span>
+        </div>
+        <span className="coverage-disclaimer">Availability &amp; freshness only — not causal confidence</span>
+      </div>
+      <div className="coverage-grid">
+        {orderedSources.map((src) => {
+          const label = COVERAGE_SOURCE_LABELS[src.source_type] || src.source_type.replaceAll('_', ' ')
+          const countText = src.expected_count !== null
+            ? `${src.collected_count}/${src.expected_count}`
+            : src.collected_count > 0
+              ? `${src.collected_count} item${src.collected_count === 1 ? '' : 's'}`
+              : '0 items'
+          return (
+            <div
+              className={`coverage-item coverage-item-${src.state}`}
+              key={src.source_type}
+              title={src.reason || `${label}: ${src.state}`}
+            >
+              <div className="coverage-item-top">
+                <span className="coverage-item-name">{label}</span>
+                <span className={`coverage-dot coverage-dot-${src.state}`} aria-hidden="true" />
+              </div>
+              <div className="coverage-item-meta">
+                <span>{src.state === 'not_applicable' ? 'n/a' : src.state.replaceAll('_', ' ')}</span>
+                <span>{src.state === 'not_applicable' ? '—' : `${countText} · ${formatAgeSeconds(src.age_seconds)}`}</span>
+              </div>
+              {src.truncated && <small className="coverage-truncated">truncated</small>}
+            </div>
+          )
+        })}
+      </div>
+      {notableReasons.length > 0 && (
+        <details className="coverage-reasons">
+          <summary>Coverage gaps &amp; reasons ({notableReasons.length})</summary>
+          <ul>
+            {notableReasons.map((src) => (
+              <li key={`reason-${src.source_type}`}>
+                <strong>{COVERAGE_SOURCE_LABELS[src.source_type] || src.source_type}</strong> ({src.state}): {src.reason}
+              </li>
+            ))}
+          </ul>
+        </details>
+      )}
+    </section>
+  )
+}
 
 type Props = {
   incident: Incident | null
@@ -61,6 +182,16 @@ export function InvestigationPanel({
   onFeedback,
 }: Props) {
   const result = investigation?.structured_json
+  const hasAssessment = Boolean(
+    result && (
+      result.summary
+      || result.root_cause
+      || (result.findings && result.findings.length > 0)
+      || (result.evidence_inventory && result.evidence_inventory.length > 0)
+    ),
+  )
+  const telemetry = investigation?.telemetry || result?.telemetry || null
+  const coverage = investigation?.evidence_coverage || result?.evidence_coverage || null
   const [correction, setCorrection] = useState('')
   const isInFlight = investigation?.status === 'pending' || investigation?.status === 'processing'
   const [elapsedSeconds, setElapsedSeconds] = useState(0)
@@ -206,6 +337,8 @@ export function InvestigationPanel({
             <span>{formatDate(investigation.investigated_at || investigation.updated_at)}</span>
           </div>
 
+          {telemetry && <TelemetryStrip telemetry={telemetry} />}
+
           {investigation.status === 'failed' && <div className="inline-notice notice-error" role="alert"><AlertTriangle size={15} aria-hidden="true" /><span><b>Investigation failed.</b> {investigation.error_details || 'The worker could not complete this investigation.'}</span></div>}
           {isInFlight && (
             <div className="inline-notice notice-info investigation-pending-banner" role="status" aria-live="polite">
@@ -252,16 +385,18 @@ export function InvestigationPanel({
             </div>
           )}
 
-          {result && (
+          {hasAssessment && result && (
             <div className="investigation-result">
+              {coverage && <EvidenceCoverageStrip coverage={coverage} />}
+
               <div className="summary-box">
-                <div className="summary-heading"><BrainCircuit size={15} /><span>Verified incident summary</span></div>
-                <p>{result.summary}</p>
+                <div className="summary-heading"><BrainCircuit size={15} /><span>Observation · verified summary</span></div>
+                <p>{result.summary || 'No verified summary available.'}</p>
               </div>
 
               <div className="root-cause-box">
-                <div className="summary-heading"><FileSearch size={15} /><span>Root-cause assessment</span></div>
-                <p>{result.root_cause}</p>
+                <div className="summary-heading"><FileSearch size={15} /><span>Hypothesis · root-cause assessment (unconfirmed)</span></div>
+                <p>{result.root_cause || 'Insufficient evidence to determine the root cause.'}</p>
               </div>
               {(result.operator_context || []).length > 0 && (
                 <div className="investigation-section">

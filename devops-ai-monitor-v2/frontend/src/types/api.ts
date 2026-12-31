@@ -86,17 +86,89 @@ export type Incident = {
   event_count?: number
 }
 
+export type EvidenceCoverageState =
+  | 'collected'
+  | 'partial'
+  | 'stale'
+  | 'unavailable'
+  | 'not_applicable'
+
+export type EvidenceCoverageSource = {
+  source_type: string
+  state: EvidenceCoverageState | string
+  collected_count: number
+  expected_count: number | null
+  latest_event_timestamp: string | null
+  latest_collection_timestamp: string | null
+  age_seconds: number | null
+  freshness_status: string
+  truncated: boolean
+  reason: string | null
+}
+
+export type EvidenceCoverage = {
+  schema_version: string
+  overall_state: EvidenceCoverageState | string
+  applicable_sources: number
+  collected_sources: number
+  partial_sources: number
+  stale_sources: number
+  unavailable_sources: number
+  not_applicable_sources: number
+  coverage_ratio: number | null
+  window?: { start: string | null; end: string | null } | null
+  evaluated_at: string
+  note: string
+  sources: EvidenceCoverageSource[]
+}
+
+export type InvestigationTelemetry = {
+  schema_version: string
+  prompt_version: string
+  model_name: string | null
+  attempt: number
+  retry_count: number
+  outcome: 'completed' | 'failed' | 'retrying' | string
+  error_category: string | null
+  queue_wait_ms: number | null
+  evidence_collection_ms: number | null
+  inference_duration_ms: number | null
+  ollama_total_duration_ms?: number | null
+  ollama_eval_duration_ms?: number | null
+  total_duration_ms: number | null
+  prompt_tokens: number | null
+  eval_tokens: number | null
+  total_tokens: number | null
+  recorded_at: string
+}
+
+export type InvestigationTelemetrySummary = {
+  sample_count: number
+  completed_count: number
+  failed_count: number
+  retrying_count: number
+  token_samples: number
+  total_prompt_tokens: number
+  total_eval_tokens: number
+  avg_inference_duration_ms: number | null
+  avg_queue_wait_ms: number | null
+  retry_count: number
+  error_counts: Record<string, number>
+  prompt_version: string | null
+  schema_version: string | null
+}
+
 export type InvestigationResult = {
-  summary: string
-  root_cause: string
-  confidence: 'low' | 'medium' | 'high' | string
-  confirmed_facts: string[]
-  hypotheses: string[]
-  evidence: string[]
-  missing_information: string[]
-  recommended_checks: string[]
-  suggested_remediation: string[]
-  requires_human_approval: boolean
+  summary?: string
+  root_cause?: string
+  confidence?: 'low' | 'medium' | 'high' | string
+  confirmed_facts?: string[]
+  hypotheses?: string[]
+  evidence?: string[]
+  missing_information?: string[]
+  recommended_checks?: string[]
+  suggested_remediation?: string[]
+  requires_human_approval?: boolean
   what_happened?: string
   what_changed?: string
   confidence_explanation?: string
@@ -127,6 +199,8 @@ export type InvestigationResult = {
     evidence_fact_count: number
     composer: string
   }
+  evidence_coverage?: EvidenceCoverage | null
+  telemetry?: InvestigationTelemetry | null
   findings?: InvestigationFinding[]
   contradictory_evidence?: Array<{ claim: string; evidence_ids: string[] }>
   evidence_inventory?: InvestigationEvidence[]
@@ -206,6 +280,8 @@ export type Investigation = {
   attempts: number
   created_at: string
   updated_at: string
+  telemetry?: InvestigationTelemetry | null
+  evidence_coverage?: EvidenceCoverage | null
 }
 
 export type InvestigationStatus = {
@@ -217,6 +293,9 @@ export type InvestigationStatus = {
   queue_depth: number
   investigations: Record<string, number>
   model: string
+  prompt_version?: string
+  schema_version?: string
+  telemetry?: InvestigationTelemetrySummary | null
 }
 
 export type MetricPoint = {

@@ -253,7 +253,10 @@ def _record_security_audit(
         },
     )
 incident_investigator = IncidentInvestigator(
-    incident_database, OLLAMA_URL, OLLAMA_MODEL
+    incident_database,
+    OLLAMA_URL,
+    OLLAMA_MODEL,
+    on_telemetry=metrics_registry.observe_investigation_telemetry,
 )
 docker_monitor = DockerMonitor(
     incident_database,

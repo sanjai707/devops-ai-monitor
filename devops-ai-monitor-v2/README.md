@@ -13,7 +13,7 @@ Read-only Docker monitoring with local Ollama analysis.
 - Model findings and recommendations must cite collected evidence; invalid references are removed and confidence is calculated from independent sources and contradictions.
 - The investigation panel shows evidence references, timeline, collection limitations, confidence rationale, and risk-rated advisory actions.
 - `GET /containers/{container_id}/diagnostics` returns container state, exit code, OOM status, restart count, health status, restart policy, and timestamps.
-- `GET /containers/{container_id}/metrics` returns a read-only CPU, memory and cumulative network snapshot for running containers.
+- `GET /containers/{container_id}/metrics` returns a read-only CPU, memory and cumulative network snapshot for running containers; `GET /containers/{container_id}/metric-history` returns persisted samples including derived `network_rx_rate_bytes_per_sec`, `network_tx_rate_bytes_per_sec`, and `counter_reset` fields across consecutive polls.
 - `POST /analyze` sends a bounded Docker metadata snapshot and recent stdout/stderr logs to Qwen after applying the same pattern-based secret redaction used by incident investigations.
 - Direct analysis includes at most 300 log lines / 20 KB. Its response returns a `model_input_summary` describing diagnostic fields, included log counts/bytes, redaction and truncation status, and confirms that container environment variables were not collected. Raw logs are not echoed in the response.
 - The analysis prompt distinguishes evidence from hypotheses and avoids claiming the initiator of a SIGTERM without evidence.
@@ -78,7 +78,7 @@ docker compose ps
 
 The NOC dashboard is available at http://127.0.0.1:3000. The lightweight frontend service serves the compiled Vite bundle and proxies `/api` requests to the existing backend container; the backend remains available at http://127.0.0.1:8000.
 
-The dashboard includes a live container inventory and details, CPU/memory history charts, cumulative network byte totals, incident filters and lifecycle actions, and AI investigation results/history. It reads all operational data from the existing FastAPI APIs; it does not implement monitoring logic or execute remediation in the browser. The frontend API base defaults to `/api`; in Compose, `BACKEND_API_URL` configures the server-side proxy target.
+The dashboard includes a live container inventory and details, CPU/memory history charts, cumulative network byte totals (with derived throughput rates and counter-reset markers in persisted metric history), incident filters and lifecycle actions, and AI investigation results/history (including run telemetry and per-source evidence coverage). It reads all operational data from the existing FastAPI APIs; it does not implement monitoring logic or execute remediation in the browser. The frontend API base defaults to `/api`; in Compose, `BACKEND_API_URL` configures the server-side proxy target.
 
 To run the Vite development server directly on Windows, from `devops-ai-monitor-v2/frontend`:
 
@@ -128,7 +128,7 @@ Invoke-RestMethod http://127.0.0.1:8000/containers/jenkins/diagnostics | Format-
 Invoke-RestMethod http://127.0.0.1:8000/containers/devops-ai-monitor/metrics | Format-List
 ```
 
-The metrics endpoint is available only while a container is running. Docker reports cumulative network byte totals since container network interfaces were created.
+The live snapshot metrics endpoint is available only while a container is running and reports cumulative network byte totals since container network interfaces were created. Historical metric samples persisted by the poller (`GET /containers/{container_id}/metric-history`) also compute delta-based `network_rx_rate_bytes_per_sec` and `network_tx_rate_bytes_per_sec`, setting `counter_reset = 1` when a counter decreases across polls.
 
 Analyze Jenkins:
 
@@ -271,9 +271,9 @@ Cleanup is restricted to containers carrying the test harness label:
 These scripts require the Docker Engine and the `busybox:1.36.1` image (pulled
 automatically if missing). They do not change existing unlabeled containers.
 
-The Docker event collector reconnects with bounded backoff and deduplicates replayed events. SQLite retains Docker events for 14 days (maximum 20,000) and metric samples for 7 days (maximum 100,000); these defaults are configurable with `DOCKER_EVENT_RETENTION_DAYS` and `METRIC_RETENTION_DAYS`. Investigation evidence windows default to 10 minutes before and 5 minutes after the incident. Recent stdout/stderr logs are time-bounded, size-limited, and redacted. Container environment variables are never collected. Network metrics remain cumulative byte counters; they are not reported as throughput.
+The Docker event collector reconnects with bounded backoff and deduplicates replayed events. SQLite retains Docker events for 14 days (maximum 20,000) and metric samples for 7 days (maximum 100,000); these defaults are configurable with `DOCKER_EVENT_RETENTION_DAYS` and `METRIC_RETENTION_DAYS`. Investigation evidence windows default to 10 minutes before and 5 minutes after the incident. Recent stdout/stderr logs are time-bounded, size-limited, and redacted. Container environment variables are never collected. Live `/metrics` snapshots report cumulative network byte counters, while persisted `metric_samples` (returned by `GET /containers/{container_id}/metric-history`) compute `network_rx_rate_bytes_per_sec` and `network_tx_rate_bytes_per_sec` with `counter_reset` tracking across consecutive polls.
 
-The additive evidence, incident audit, knowledge, feedback and evaluation tables are created automatically on startup; existing incidents and investigation history are preserved. SQLite `user_version` is advanced to 8 for the current schema. When known action intent matters, record an explicit bounded annotation through `POST /incidents/{id}/operator-actions`; a Docker stop/kill event by itself remains intent-unknown. Operator annotations appear separately as unverified context and never modify the root-cause assessment.
+The additive evidence, incident audit, knowledge, feedback and evaluation tables are created automatically on startup; existing incidents and investigation history are preserved. SQLite `user_version` is advanced to 9 for the current schema. Per-investigation run telemetry (`telemetry`) and structured evidence coverage (`evidence_coverage`) are persisted inside `investigations.structured_json` and exposed as top-level API fields without changing `user_version`. When known action intent matters, record an explicit bounded annotation through `POST /incidents/{id}/operator-actions`; a Docker stop/kill event by itself remains intent-unknown. Operator annotations appear separately as unverified context and never modify the root-cause assessment.
 
 Example explicit test-harness context (this records a supplied annotation only; it does not stop or change a container):
 

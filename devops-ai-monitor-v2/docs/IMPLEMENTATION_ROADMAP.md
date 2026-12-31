@@ -1,5 +1,21 @@
 # Implementation Roadmap Status
 
+## Active Roadmap Alignment (Phase 8–9)
+
+This repository previously used overlapping phase numbers (`0–15` below) for historical QA milestones. Going forward, active delivery tracks follow the reconciled naming below:
+
+| Track / Phase | Scope | Status |
+|---|---|---|
+| **Phase 8 — Surface backend as contract + instrumentation** | Turn existing evidence, telemetry, and assessment capabilities into explicit, measurable API and UI contracts | **In progress** |
+| └─ **8A: Instrumentation & evidence coverage** | Per-investigation Ollama token/duration/queue/retry/error telemetry, low-cardinality Prometheus/status aggregates, structured per-source evidence coverage contract, compact dashboard surfacing, doc alignment | **Implemented (2026-12-31)** |
+| └─ **8B: Context compaction** | Deterministic context builder, deduplication/downsampling with provenance, explicit per-source and total token budgets | Planned |
+| └─ **8C: Labelled evaluation** | Independently adjudicated root-cause labels, calibration/abstention/unsupported-claim gates alongside deterministic validator checks | Planned |
+| └─ **8D: Metric depth** | Rollups (minute/hour), gap accounting, and shadow-mode per-workload baselines before adaptive alerts | Planned |
+| **Phase 9 — Portfolio & normalized providers** | Cross-service views and normalized provider adapters (Docker parity, Kubernetes normalized metrics/events/evidence; AWS only when real collection + tests exist) | Planned |
+| **Separate gated track — Safe remediation** | Read-only allowlist and emergency disable (`REMEDIATION_DISABLED=true`) are implemented; any state-changing action remains separately safety-gated and human-approved (not a prerequisite for Phase 8/9) | Safety-gated |
+
+## Historical Milestone Log (legacy 0–15 numbering)
+
 | Phase | Status | Notes |
 |---|---|---|
 | 0 Repository audit | Verified | Architecture, data/API inventory, baseline services and tests documented |
@@ -10,14 +26,14 @@
 | 5 Knowledge/memory | Tested / Verified | Approved-only SQLite retrieval, version history and Knowledge Center verified |
 | 6 Feedback | Tested / Verified | Feedback persistence, analytics, review workflow and proposed correction knowledge verified |
 | 7 Evaluation | Tested / Partially verified | 30-case v3.0.0 deterministic validator gate passes; live Qwen outputs still require human review and root-cause accuracy remains unscored without adjudicated labels |
-| 8 Runbooks | Implemented / partially Verified | Knowledge category/search/versioning supports runbooks; specialized runbook library remains |
-| 9 Safe remediation | Implemented / safety-verified | Read-only allowlist and emergency disable implemented; no changing action executes |
-| 10 Multi-provider | In progress | Shared capability/status/resource identity contract and Docker inventory adapter added; Kubernetes/AWS connectors and normalized metrics/events/logs remain to be implemented |
+| Legacy 8 Runbooks | Implemented / partially Verified | Knowledge category/search/versioning supports runbooks; specialized runbook library remains (superseded by active Phase 8 numbering above) |
+| Legacy 9 Safe remediation | Implemented / safety-verified | Read-only allowlist and emergency disable implemented; no changing action executes (now tracked as separate gated track above) |
+| Legacy 10 Multi-provider | In progress | Shared capability/status/resource identity contract and Docker inventory adapter added; Kubernetes/AWS connectors and normalized metrics/events/logs remain (aligned to active Phase 9 above) |
 | 11 Security | Implemented / partially Verified | Optional API key, restricted CORS, secret redaction, read-only socket mount and remediation disable; RBAC, MFA, TLS and secrets-manager integration are not implemented |
-| 12 Dashboard | Tested / Partially Verified | Typecheck/build and live browser desktop/narrow smoke checks passed with no console or failed-request errors; complete GUI mutation workflow remains unverified |
-| 13 Reliability testing | Tested / Partially Verified | 44 backend tests and live Docker/Ollama scenarios passed; two historical model investigations and one pre-fix follow-up reassessment remain recorded as failed |
+| 12 Dashboard | Tested / Partially Verified | Typecheck/build and live browser desktop/narrow smoke checks passed with no console or failed-request errors; Phases 7B–7D (routing, filters/sort, dark/light theme) completed |
+| 13 Reliability testing | Tested / Partially Verified | Backend tests and live Docker/Ollama scenarios passed; two historical model investigations and one pre-fix follow-up reassessment remain recorded as failed |
 | 14 Deployment | Tested / Partially Verified | Local Compose services are healthy and local/telemetry/production configurations validate; production secrets, TLS, authorization and PostgreSQL remain unimplemented |
-| 15 AI investigation reliability | In progress | Null-value and network-evidence guardrails; 30-case deterministic CI report; versioned live-Qwen evaluation with dataset hash and selected-case provenance. Local live-model comparison remains. |
+| 15 AI investigation reliability | In progress | Null-value and network-evidence guardrails; 30-case deterministic CI report; versioned live-Qwen evaluation with dataset hash and selected-case provenance. Local live-model comparison remains (continued under Phase 8B/8C). |
 
 ## Continued runtime QA status
 
@@ -47,7 +63,9 @@
   collector were running with no errors after recovery.
 - The real Qwen evaluation completed 5/5 cases. Its report explicitly leaves
   root-cause accuracy unscored.
-- SQLite schema 8 integrity check returned `ok`; live counts were 35 incidents,
+- SQLite schema 8 integrity check returned `ok` on that Nov 26 run (subsequently
+  advanced to `user_version = 9` after the `investigation_followups.request_json`
+  migration); live counts were 35 incidents,
   49 investigations, 28,560 metric samples, 193 Docker events, 2 knowledge
   records, 3 knowledge versions, 2 feedback records, 2 evaluation runs and 3
   follow-ups. No database rows were deleted during QA.

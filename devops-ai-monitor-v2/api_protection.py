@@ -16,6 +16,19 @@ EXPENSIVE_PATH_PATTERNS = (
     re.compile(r"^/incidents/[^/]+/investigation-followups$"),
 )
 HISTOGRAM_BUCKETS = (0.01, 0.05, 0.1, 0.25, 0.5, 1.0, 2.5, 5.0, 10.0, 30.0)
+INVESTIGATION_DURATION_BUCKETS = (0.5, 1.0, 2.5, 5.0, 10.0, 30.0, 60.0, 120.0, 300.0)
+INVESTIGATION_QUEUE_WAIT_BUCKETS = (0.1, 0.5, 1.0, 5.0, 10.0, 30.0, 60.0, 120.0, 300.0)
+ALLOWED_INVESTIGATION_OUTCOMES = frozenset({"completed", "failed", "retrying"})
+ALLOWED_INVESTIGATION_ERROR_CATEGORIES = frozenset({
+    "none",
+    "timeout",
+    "connection_error",
+    "http_error",
+    "invalid_json",
+    "validation_error",
+    "missing_incident",
+    "internal_error",
+})
 
 
 def _int_env(name: str, default: int, minimum: int = 1, maximum: int = 100_000) -> int:
@@ -196,6 +209,14 @@ class MetricsRegistry:
         self._auth_failures: dict[str, int] = {}
         self._rate_limit_hits: dict[str, int] = {}
         self._audit_events: dict[tuple[str, str], int] = {}
+        self._inv_outcomes: dict[tuple[str, str], int] = {}
+        self._inv_tokens: dict[str, int] = {}
+        self._inv_inf_buckets: list[int] = [0] * len(INVESTIGATION_DURATION_BUCKETS)
+        self._inv_inf_sum: float = 0.0
+        self._inv_inf_count: int = 0
+        self._inv_wait_buckets: list[int] = [0] * len(INVESTIGATION_QUEUE_WAIT_BUCKETS)
+        self._inv_wait_sum: float = 0.0
+        self._inv_wait_count: int = 0
 
     def reset(self) -> None:
         with self._lock:
@@ -206,6 +227,14 @@ class MetricsRegistry:
             self._auth_failures.clear()
             self._rate_limit_hits.clear()
             self._audit_events.clear()
+            self._inv_outcomes.clear()
+            self._inv_tokens.clear()
+            self._inv_inf_buckets = [0] * len(INVESTIGATION_DURATION_BUCKETS)
+            self._inv_inf_sum = 0.0
+            self._inv_inf_count = 0
+            self._inv_wait_buckets = [0] * len(INVESTIGATION_QUEUE_WAIT_BUCKETS)
+            self._inv_wait_sum = 0.0
+            self._inv_wait_count = 0
 
     def observe_http_request(
         self, method: str, route: str, status_code: int, duration_seconds: float
@@ -239,6 +268,42 @@ class MetricsRegistry:
         with self._lock:
             self._audit_events[key] = self._audit_events.get(key, 0) + 1
 
+    def observe_investigation_telemetry(self, telemetry: dict) -> None:
+        """Record low-cardinality investigation outcome, latency, queue wait, and token metrics."""
+        if not isinstance(telemetry, dict):
+            return
+        raw_outcome = str(telemetry.get("outcome") or "failed").strip().lower()
+        outcome = raw_outcome if raw_outcome in ALLOWED_INVESTIGATION_OUTCOMES else "failed"
+        raw_cat = str(telemetry.get("error_category") or "none").strip().lower()
+        error_category = (
+            raw_cat if raw_cat in ALLOWED_INVESTIGATION_ERROR_CATEGORIES else "internal_error"
+        )
+        inf_ms = telemetry.get("inference_duration_ms")
+        wait_ms = telemetry.get("queue_wait_ms")
+        prompt_tokens = telemetry.get("prompt_tokens")
+        eval_tokens = telemetry.get("eval_tokens")
+        with self._lock:
+            key = (outcome, error_category)
+            self._inv_outcomes[key] = self._inv_outcomes.get(key, 0) + 1
+            if isinstance(inf_ms, (int, float)) and not isinstance(inf_ms, bool) and inf_ms >= 0:
+                inf_s = float(inf_ms) / 1000.0
+                for idx, bound in enumerate(INVESTIGATION_DURATION_BUCKETS):
+                    if inf_s <= bound:
+                        self._inv_inf_buckets[idx] += 1
+                self._inv_inf_sum += inf_s
+                self._inv_inf_count += 1
+            if isinstance(wait_ms, (int, float)) and not isinstance(wait_ms, bool) and wait_ms >= 0:
+                wait_s = float(wait_ms) / 1000.0
+                for idx, bound in enumerate(INVESTIGATION_QUEUE_WAIT_BUCKETS):
+                    if wait_s <= bound:
+                        self._inv_wait_buckets[idx] += 1
+                self._inv_wait_sum += wait_s
+                self._inv_wait_count += 1
+            if isinstance(prompt_tokens, int) and not isinstance(prompt_tokens, bool) and prompt_tokens >= 0:
+                self._inv_tokens["prompt"] = self._inv_tokens.get("prompt", 0) + prompt_tokens
+            if isinstance(eval_tokens, int) and not isinstance(eval_tokens, bool) and eval_tokens >= 0:
+                self._inv_tokens["eval"] = self._inv_tokens.get("eval", 0) + eval_tokens
+
     def render_prometheus(self, investigation_counts: dict | None = None) -> str:
         lines: list[str] = []
         with self._lock:
@@ -250,6 +315,14 @@ class MetricsRegistry:
             auth_items = sorted(self._auth_failures.items())
             rl_items = sorted(self._rate_limit_hits.items())
             audit_items = sorted(self._audit_events.items())
+            inv_outcomes = sorted(self._inv_outcomes.items())
+            inv_tokens = sorted(self._inv_tokens.items())
+            inv_inf_buckets = list(self._inv_inf_buckets)
+            inv_inf_sum = self._inv_inf_sum
+            inv_inf_count = self._inv_inf_count
+            inv_wait_buckets = list(self._inv_wait_buckets)
+            inv_wait_sum = self._inv_wait_sum
+            inv_wait_count = self._inv_wait_count
 
         lines.extend([
             "# HELP devops_monitor_http_requests_total Total HTTP requests by method, route template, and status class.",
@@ -322,5 +395,62 @@ class MetricsRegistry:
                 lines.append(
                     f'devops_monitor_investigations_total{{status="{_escape_prom_label(status)}"}} {int(count)}'
                 )
+
+        lines.extend([
+            "# HELP devops_monitor_investigation_outcomes_total Investigation attempts by outcome and error category.",
+            "# TYPE devops_monitor_investigation_outcomes_total counter",
+        ])
+        for (outcome, error_category), count in inv_outcomes:
+            lines.append(
+                f'devops_monitor_investigation_outcomes_total{{outcome="{_escape_prom_label(outcome)}",'
+                f'error_category="{_escape_prom_label(error_category)}"}} {count}'
+            )
+
+        lines.extend([
+            "# HELP devops_monitor_investigation_inference_duration_seconds Investigation Ollama inference latency in seconds.",
+            "# TYPE devops_monitor_investigation_inference_duration_seconds histogram",
+        ])
+        if inv_inf_count > 0:
+            for bound, bucket_count in zip(INVESTIGATION_DURATION_BUCKETS, inv_inf_buckets):
+                lines.append(
+                    f'devops_monitor_investigation_inference_duration_seconds_bucket{{le="{bound}"}} {bucket_count}'
+                )
+            lines.append(
+                f'devops_monitor_investigation_inference_duration_seconds_bucket{{le="+Inf"}} {inv_inf_count}'
+            )
+            lines.append(
+                f"devops_monitor_investigation_inference_duration_seconds_sum {inv_inf_sum:.6f}"
+            )
+            lines.append(
+                f"devops_monitor_investigation_inference_duration_seconds_count {inv_inf_count}"
+            )
+
+        lines.extend([
+            "# HELP devops_monitor_investigation_queue_wait_seconds Investigation queue wait time before worker claim in seconds.",
+            "# TYPE devops_monitor_investigation_queue_wait_seconds histogram",
+        ])
+        if inv_wait_count > 0:
+            for bound, bucket_count in zip(INVESTIGATION_QUEUE_WAIT_BUCKETS, inv_wait_buckets):
+                lines.append(
+                    f'devops_monitor_investigation_queue_wait_seconds_bucket{{le="{bound}"}} {bucket_count}'
+                )
+            lines.append(
+                f'devops_monitor_investigation_queue_wait_seconds_bucket{{le="+Inf"}} {inv_wait_count}'
+            )
+            lines.append(
+                f"devops_monitor_investigation_queue_wait_seconds_sum {inv_wait_sum:.6f}"
+            )
+            lines.append(
+                f"devops_monitor_investigation_queue_wait_seconds_count {inv_wait_count}"
+            )
+
+        lines.extend([
+            "# HELP devops_monitor_investigation_tokens_total Total Ollama tokens reported for investigations by token type.",
+            "# TYPE devops_monitor_investigation_tokens_total counter",
+        ])
+        for token_type, count in inv_tokens:
+            lines.append(
+                f'devops_monitor_investigation_tokens_total{{type="{_escape_prom_label(token_type)}"}} {count}'
+            )
 
         return "\n".join(lines) + "\n"

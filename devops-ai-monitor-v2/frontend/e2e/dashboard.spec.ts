@@ -69,6 +69,46 @@ test('dashboard incident actions and approved evidence follow-up use the browser
         reliability: 'docker_inspect_snapshot',
         limitations: [],
       }],
+      evidence_coverage: {
+        schema_version: 'evidence-coverage-v1',
+        overall_state: 'partial',
+        applicable_sources: 5,
+        collected_sources: 2,
+        partial_sources: 1,
+        stale_sources: 1,
+        unavailable_sources: 1,
+        not_applicable_sources: 2,
+        coverage_ratio: 0.4,
+        window: { start: '2026-11-26T09:50:00Z', end: '2026-11-26T10:05:00Z' },
+        evaluated_at: '2026-11-26T10:01:00Z',
+        note: 'Evidence coverage measures data availability and freshness, not causal confidence.',
+        sources: [
+          { source_type: 'incident', state: 'collected', collected_count: 1, expected_count: 1, latest_event_timestamp: '2026-11-26T10:00:00Z', latest_collection_timestamp: '2026-11-26T10:00:01Z', age_seconds: 60, freshness_status: 'fresh', truncated: false, reason: null },
+          { source_type: 'inspection', state: 'collected', collected_count: 1, expected_count: 1, latest_event_timestamp: '2026-11-26T10:00:00Z', latest_collection_timestamp: '2026-11-26T10:00:01Z', age_seconds: 60, freshness_status: 'fresh', truncated: false, reason: null },
+          { source_type: 'metric', state: 'partial', collected_count: 3, expected_count: 6, latest_event_timestamp: '2026-11-26T09:59:50Z', latest_collection_timestamp: '2026-11-26T10:00:01Z', age_seconds: 70, freshness_status: 'fresh', truncated: false, reason: 'Collected 3 of 6 expected metric samples.' },
+          { source_type: 'docker_event', state: 'unavailable', collected_count: 0, expected_count: null, latest_event_timestamp: null, latest_collection_timestamp: '2026-11-26T10:00:01Z', age_seconds: null, freshness_status: 'unavailable', truncated: false, reason: 'No matching events in retained history.' },
+          { source_type: 'log', state: 'stale', collected_count: 4, expected_count: null, latest_event_timestamp: '2026-11-26T09:45:00Z', latest_collection_timestamp: '2026-11-26T10:00:01Z', age_seconds: 960, freshness_status: 'stale', truncated: true, reason: 'Log tail limit may have truncated output.' },
+          { source_type: 'operator_action', state: 'not_applicable', collected_count: 0, expected_count: null, latest_event_timestamp: null, latest_collection_timestamp: null, age_seconds: null, freshness_status: 'not_applicable', truncated: false, reason: 'No matching records supplied.' },
+          { source_type: 'knowledge', state: 'not_applicable', collected_count: 0, expected_count: null, latest_event_timestamp: null, latest_collection_timestamp: null, age_seconds: null, freshness_status: 'not_applicable', truncated: false, reason: 'No matching records supplied.' },
+        ],
+      },
+      telemetry: {
+        schema_version: 'investigation-v1',
+        prompt_version: 'evidence-grounded-v2',
+        model_name: 'qwen2.5:3b',
+        attempt: 1,
+        retry_count: 0,
+        outcome: 'completed',
+        error_category: null,
+        queue_wait_ms: 240,
+        evidence_collection_ms: 180,
+        inference_duration_ms: 14200,
+        total_duration_ms: 14620,
+        prompt_tokens: 1240,
+        eval_tokens: 215,
+        total_tokens: 1455,
+        recorded_at: '2026-11-26T10:01:00Z',
+      },
       timeline: [],
     },
     model_name: 'qwen2.5:3b',
@@ -174,6 +214,13 @@ test('dashboard incident actions and approved evidence follow-up use the browser
   page.on('pageerror', (error) => pageErrors.push(error.message))
   await page.goto('/')
   await expect(page.getByRole('heading', { name: 'Incident center', exact: true }).first()).toBeVisible()
+
+  await expect(page.getByLabel('Investigation run telemetry')).toBeVisible()
+  await expect(page.getByText('1,240 in · 215 out')).toBeVisible()
+  await expect(page.getByText('evidence-grounded-v2 · investigation-v1')).toBeVisible()
+  await expect(page.getByLabel('Evidence coverage')).toBeVisible()
+  await expect(page.getByText('Availability & freshness only — not causal confidence')).toBeVisible()
+  await expect(page.getByText('2/5 collected · 1 partial · 1 stale · 1 unavailable')).toBeVisible()
 
   await page.getByRole('button', { name: 'Ack' }).click()
   const incidentRow = page.getByRole('row').filter({ hasText: 'Browser test container stopped' })

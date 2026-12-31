@@ -1311,8 +1311,20 @@ class IncidentDatabase:
         if row is None:
             return None
         item = dict(row)
+        parsed = None
         if item["structured_json"]:
-            item["structured_json"] = json.loads(item["structured_json"])
+            parsed = json.loads(item["structured_json"])
+            item["structured_json"] = parsed
+        item["telemetry"] = (
+            parsed.get("telemetry")
+            if isinstance(parsed, dict) and isinstance(parsed.get("telemetry"), dict)
+            else None
+        )
+        item["evidence_coverage"] = (
+            parsed.get("evidence_coverage")
+            if isinstance(parsed, dict) and isinstance(parsed.get("evidence_coverage"), dict)
+            else None
+        )
         return item
 
     def create_investigation(self, incident_id, force=False):
@@ -1372,6 +1384,93 @@ class IncidentDatabase:
                 "SELECT status, COUNT(*) AS count FROM investigations GROUP BY status"
             ).fetchall()
             return {row["status"]: row["count"] for row in rows}
+
+    def investigation_telemetry_summary(self, limit=500):
+        """Aggregate persisted investigation telemetry without raw prompt/log content."""
+        with self.lock, self.connect() as connection:
+            rows = connection.execute(
+                """
+                SELECT structured_json FROM investigations
+                WHERE structured_json IS NOT NULL
+                ORDER BY id DESC LIMIT ?
+                """,
+                (max(1, min(2000, int(limit))),),
+            ).fetchall()
+        sample_count = 0
+        completed_count = 0
+        failed_count = 0
+        retrying_count = 0
+        token_samples = 0
+        total_prompt_tokens = 0
+        total_eval_tokens = 0
+        inference_durations = []
+        queue_waits = []
+        retry_count = 0
+        error_counts = {}
+        latest_prompt_version = None
+        latest_schema_version = None
+        for row in rows:
+            try:
+                parsed = json.loads(row["structured_json"])
+            except (TypeError, ValueError):
+                continue
+            telemetry = parsed.get("telemetry") if isinstance(parsed, dict) else None
+            if not isinstance(telemetry, dict):
+                continue
+            sample_count += 1
+            if latest_prompt_version is None and isinstance(telemetry.get("prompt_version"), str):
+                latest_prompt_version = telemetry["prompt_version"]
+            if latest_schema_version is None and isinstance(telemetry.get("schema_version"), str):
+                latest_schema_version = telemetry["schema_version"]
+            outcome = telemetry.get("outcome")
+            if outcome == "completed":
+                completed_count += 1
+            elif outcome == "retrying":
+                retrying_count += 1
+            elif outcome == "failed":
+                failed_count += 1
+            error_cat = telemetry.get("error_category")
+            if isinstance(error_cat, str) and error_cat:
+                error_counts[error_cat] = error_counts.get(error_cat, 0) + 1
+            retries = telemetry.get("retry_count")
+            if isinstance(retries, int) and not isinstance(retries, bool) and retries > 0:
+                retry_count += retries
+            prompt_t = telemetry.get("prompt_tokens")
+            eval_t = telemetry.get("eval_tokens")
+            if (
+                isinstance(prompt_t, int) and not isinstance(prompt_t, bool)
+                and isinstance(eval_t, int) and not isinstance(eval_t, bool)
+            ):
+                token_samples += 1
+                total_prompt_tokens += prompt_t
+                total_eval_tokens += eval_t
+            inf_ms = telemetry.get("inference_duration_ms")
+            if isinstance(inf_ms, (int, float)) and not isinstance(inf_ms, bool):
+                inference_durations.append(float(inf_ms))
+            wait_ms = telemetry.get("queue_wait_ms")
+            if isinstance(wait_ms, (int, float)) and not isinstance(wait_ms, bool):
+                queue_waits.append(float(wait_ms))
+        return {
+            "sample_count": sample_count,
+            "completed_count": completed_count,
+            "failed_count": failed_count,
+            "retrying_count": retrying_count,
+            "token_samples": token_samples,
+            "total_prompt_tokens": total_prompt_tokens,
+            "total_eval_tokens": total_eval_tokens,
+            "avg_inference_duration_ms": (
+                round(sum(inference_durations) / len(inference_durations), 2)
+                if inference_durations else None
+            ),
+            "avg_queue_wait_ms": (
+                round(sum(queue_waits) / len(queue_waits), 2)
+                if queue_waits else None
+            ),
+            "retry_count": retry_count,
+            "error_counts": error_counts,
+            "prompt_version": latest_prompt_version,
+            "schema_version": latest_schema_version,
+        }
 
     def investigation_queue_depth(self):
         with self.lock, self.connect() as connection:
@@ -1449,7 +1548,9 @@ class IncidentDatabase:
                 ),
             )
 
-    def fail_investigation(self, investigation_id, error_details, retry_delay_seconds, max_attempts):
+    def fail_investigation(
+        self, investigation_id, error_details, retry_delay_seconds, max_attempts, telemetry=None
+    ):
         now_dt = datetime.now(timezone.utc)
         now = now_dt.strftime("%Y-%m-%dT%H:%M:%SZ")
         with self.lock, self.connect() as connection:
@@ -1463,14 +1564,30 @@ class IncidentDatabase:
                     now_dt.timestamp() + retry_delay_seconds, timezone.utc
                 ).strftime("%Y-%m-%dT%H:%M:%SZ")
                 status = "failed"
-            connection.execute(
-                """
-                UPDATE investigations
-                SET status = ?, error_details = ?, next_retry_at = ?, updated_at = ?
-                WHERE id = ?
-                """,
-                (status, error_details[:1000], retry_at, now, investigation_id),
-            )
+            if isinstance(telemetry, dict):
+                record = dict(telemetry)
+                record["outcome"] = "retrying" if retry_at is not None else "failed"
+                connection.execute(
+                    """
+                    UPDATE investigations
+                    SET status = ?, error_details = ?, next_retry_at = ?,
+                        structured_json = ?, updated_at = ?
+                    WHERE id = ?
+                    """,
+                    (
+                        status, error_details[:1000], retry_at,
+                        json.dumps({"telemetry": record}), now, investigation_id,
+                    ),
+                )
+            else:
+                connection.execute(
+                    """
+                    UPDATE investigations
+                    SET status = ?, error_details = ?, next_retry_at = ?, updated_at = ?
+                    WHERE id = ?
+                    """,
+                    (status, error_details[:1000], retry_at, now, investigation_id),
+                )
 
     def health_check(self):
         """Verify SQLite connectivity for readiness probes."""
