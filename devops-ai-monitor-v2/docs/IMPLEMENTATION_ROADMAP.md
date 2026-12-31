@@ -8,10 +8,12 @@ This repository previously used overlapping phase numbers (`0–15` below) for h
 |---|---|---|
 | **Phase 8 — Surface backend as contract + instrumentation** | Turn existing evidence, telemetry, and assessment capabilities into explicit, measurable API and UI contracts | **In progress** |
 | └─ **8A: Instrumentation & evidence coverage** | Per-investigation Ollama token/duration/queue/retry/error telemetry, low-cardinality Prometheus/status aggregates, structured per-source evidence coverage contract, compact dashboard surfacing, doc alignment | **Implemented (2026-12-31)** |
-| └─ **8B: Context compaction** | Deterministic context builder, deduplication/downsampling with provenance, explicit per-source and total token budgets | Planned |
-| └─ **8C: Labelled evaluation** | Independently adjudicated root-cause labels, calibration/abstention/unsupported-claim gates alongside deterministic validator checks | Planned |
-| └─ **8D: Metric depth** | Rollups (minute/hour), gap accounting, and shadow-mode per-workload baselines before adaptive alerts | Planned |
-| **Phase 9 — Portfolio & normalized providers** | Cross-service views and normalized provider adapters (Docker parity, Kubernetes normalized metrics/events/evidence; AWS only when real collection + tests exist) | Planned |
+| └─ **8B: Context compaction** | Deterministic context builder, deduplication/downsampling with provenance, explicit per-source and total token budgets | **Implemented (`102a15a` / `e8b1635`)** |
+| └─ **8C: Labelled evaluation** | Independently adjudicated synthetic root-cause labels, calibration/abstention/unsupported-claim CI gate (`evaluate_labelled.py`) | **Implemented (`9312c7b`)** |
+| └─ **8D: Metric depth** | Deterministic rollups (`min`/`max`/`avg`/`p95`), gap-aware rates, shadow median/MAD baseline, batched `/containers/fleet-snapshot` polling | **Implemented (`9024f54`)** |
+| **Phase 9 — Portfolio & normalized providers** | Cross-service views and normalized provider adapters built on stable resource identity | **In progress** |
+| └─ **9A: Stable identity + Docker parity contract** | `StableResourceIdentity`, full `DockerProvider` contract parity, `not_supported` vs `unavailable` coverage mapping, additive back-compat enrichment for pre-9A rows | **Implemented (2026-12-31)** |
+| └─ **9B+: Kubernetes / AWS slices** | Normalized K8s metrics/events/evidence; AWS only when real collection + tests exist | Planned |
 | **Separate gated track — Safe remediation** | Read-only allowlist and emergency disable (`REMEDIATION_DISABLED=true`) are implemented; any state-changing action remains separately safety-gated and human-approved (not a prerequisite for Phase 8/9) | Safety-gated |
 
 ## Historical Milestone Log (legacy 0–15 numbering)

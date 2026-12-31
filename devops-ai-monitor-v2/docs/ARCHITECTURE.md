@@ -16,19 +16,38 @@
 - SQLite is the local persistence and initial knowledge/telemetry store.
 - The frontend has no monitoring or incident-detection logic.
 
-## Provider contract evolution
+## Provider contract & stable identity (Phase 9A)
 
-The production-platform integration branch introduces shared provider states,
-capability names, canonical resource identity, normalized resource records, and
-typed unsupported-operation errors in `providers/base.py`. Docker inventory
-and lookup use this contract while existing monitoring and container APIs
-remain unchanged.
+`providers/base.py` defines the shared `InfrastructureProvider` contract (`status`,
+`health`, `list_resources`, `get_resource`, `collect_diagnostics`, `get_metrics`,
+`get_events`, `get_logs`), capability flags (`ProviderCapability`), typed
+`ProviderOperationError`, and `StableResourceIdentity` (`build_stable_resource_identity`).
 
-This is an incremental boundary, not a claim that all provider operations are
-implemented. Docker metrics, logs, events, and diagnostics still use their
-existing application paths. Kubernetes and AWS are not yet connected; enabling
-either without a configured connector is reported as `misconfigured`, while a
-disabled integration is reported as `disabled`.
+Identity precedence (scoped by `organization_id`, `environment_id`, `provider`,
+`kind`, and optional `cluster_id`/`account_id`, hashed into a collision-safe
+`stable_key`):
+
+1. `label`: explicit `devops-ai-monitor.resource-key` or compose/k8s app labels
+   (includes replica/container-number so scaled peers never silently merge).
+2. `name_fallback`: non-empty display name distinct from provider-native ID.
+3. `native_id`: provider-native ID fallback when no label or distinct name exists.
+
+`DockerProvider` (`providers/docker_provider.py`) implements the full contract
+with behavior parity to the existing API endpoints; `main.py` reuses its snapshot
+and identity helpers directly. `evidence_coverage.py` accepts
+`provider_capabilities` and distinguishes `not_supported` (capability omitted by
+provider) from `unavailable` (supported capability with no collected data).
+
+Pre-9A SQLite rows in `incidents` and `investigations` are enriched additively
+at read time (`provider: "docker"`, `resource_identity`) with no schema migration
+(`PRAGMA user_version` stays `9`).
+
+**Deliberately not yet built:** live Kubernetes normalized metrics/events/logs
+collection and AWS connector implementation (Kubernetes remains default-off
+read-only REST; AWS remains a disabled placeholder). **Residual limits:**
+single-node SQLite persistence, shared API key without RBAC/OIDC, no cross-provider
+incident correlation yet, and Docker `name_fallback` cannot distinguish a
+recreated unnamed/unlabeled container whose name was reused by an unrelated workload.
 
 ## Baseline state
 

@@ -95,7 +95,19 @@ class ProviderContractTests(unittest.TestCase):
         self.assertEqual(resources[0]["name"], "api")
 
     def test_unimplemented_provider_operation_is_explicitly_unsupported(self):
-        provider = DockerProvider()
+        from providers.base import InfrastructureProvider
+
+        class MinimalStubProvider(InfrastructureProvider):
+            def name(self):
+                return "stub"
+
+            def status(self):
+                return {"provider": "stub", "state": "healthy", "enabled": True, "connected": True}
+
+            def list_resources(self, scope=None):
+                return []
+
+        provider = MinimalStubProvider()
 
         with self.assertRaises(ProviderOperationError) as raised:
             provider.get_metrics("container-1")

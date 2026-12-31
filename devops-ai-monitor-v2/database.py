@@ -4,6 +4,8 @@ import sqlite3
 import threading
 from datetime import datetime, timezone
 
+from providers.base import build_legacy_docker_identity
+
 DB_PATH = os.getenv("INCIDENT_DB_PATH", "/data/incidents.db")
 
 
@@ -368,6 +370,11 @@ class IncidentDatabase:
             return None
         item = dict(row)
         item["evidence"] = json.loads(item["evidence"])
+        item["provider"] = "docker"
+        item["resource_identity"] = build_legacy_docker_identity(
+            container_id=item.get("container_id") or "",
+            container_name=item.get("container_name"),
+        )
         return item
 
     def list(self, status=None):
@@ -1345,6 +1352,7 @@ class IncidentDatabase:
             if isinstance(parsed, dict) and isinstance(parsed.get("baseline_shadow"), dict)
             else None
         )
+        item["provider"] = "docker"
         return item
 
     def create_investigation(self, incident_id, force=False):

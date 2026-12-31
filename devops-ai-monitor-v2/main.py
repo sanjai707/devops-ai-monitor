@@ -43,7 +43,13 @@ from monitor import DockerMonitor
 from evaluation import run_evaluation
 from metric_analytics import compute_metric_rollup, compute_shadow_baseline
 from providers import DockerProvider, KubernetesProvider, ProviderOperationError
-from providers.base import unconfigured_provider_status
+from providers.base import build_legacy_docker_identity, unconfigured_provider_status
+from providers.docker_provider import (
+    _identity_for_container,
+    container_image_name as _provider_container_image_name,
+    diagnostic_snapshot_for_container,
+    metrics_snapshot_for_container,
+)
 from telemetry import configure_telemetry, get_telemetry_status
 from followup_collector import (
     FOLLOWUP_ACTIONS,
@@ -557,32 +563,10 @@ def get_container_or_404(client, container_id: str):
         raise HTTPException(status_code=404, detail="Container not found")
 
 def container_image_name(container):
-    config = container.attrs.get("Config", {})
-    return config.get("Image") or container.attrs.get("Image") or "unknown"
+    return _provider_container_image_name(container)
 
 def diagnostic_snapshot(container):
-    state = container.attrs.get("State", {})
-    host_config = container.attrs.get("HostConfig", {})
-    restart_policy = host_config.get("RestartPolicy", {})
-    health = state.get("Health") or {}
-    return {
-        "id": container.short_id,
-        "name": container.name,
-        "image": container_image_name(container),
-        "status": state.get("Status", container.status),
-        "running": state.get("Running"),
-        "paused": state.get("Paused"),
-        "restarting": state.get("Restarting"),
-        "health_status": health.get("Status"),
-        "health_failing_streak": health.get("FailingStreak", 0),
-        "exit_code": state.get("ExitCode"),
-        "oom_killed": state.get("OOMKilled"),
-        "error": state.get("Error"),
-        "restart_count": container.attrs.get("RestartCount", 0),
-        "restart_policy": restart_policy.get("Name"),
-        "started_at": state.get("StartedAt"),
-        "finished_at": state.get("FinishedAt"),
-    }
+    return diagnostic_snapshot_for_container(container)
 
 def container_metrics(container):
     if not container.status == "running":
@@ -592,53 +576,12 @@ def container_metrics(container):
         )
 
     try:
-        stats = container.stats(stream=False)
-        if isinstance(stats, list):
-            stats = stats[0]
+        return metrics_snapshot_for_container(container)
     except docker.errors.APIError as exc:
         raise HTTPException(
             status_code=503,
             detail=f"Docker metrics unavailable ({type(exc).__name__})",
         )
-
-    cpu_stats = stats.get("cpu_stats", {})
-    precpu_stats = stats.get("precpu_stats", {})
-    cpu_usage = cpu_stats.get("cpu_usage", {})
-    precpu_usage = precpu_stats.get("cpu_usage", {})
-
-    cpu_delta = cpu_usage.get("total_usage", 0) - precpu_usage.get("total_usage", 0)
-    system_delta = cpu_stats.get("system_cpu_usage", 0) - precpu_stats.get("system_cpu_usage", 0)
-    online_cpus = cpu_stats.get("online_cpus")
-    if not online_cpus:
-        online_cpus = len(cpu_usage.get("percpu_usage") or []) or 1
-
-    cpu_percent = 0.0
-    if cpu_delta > 0 and system_delta > 0:
-        cpu_percent = (cpu_delta / system_delta) * online_cpus * 100.0
-
-    memory_stats = stats.get("memory_stats", {})
-    usage = memory_stats.get("usage", 0)
-    cache = memory_stats.get("stats", {}).get("cache", 0)
-    if cache:
-        usage = max(0, usage - cache)
-    limit = memory_stats.get("limit", 0)
-    memory_percent = (usage / limit * 100.0) if limit else 0.0
-
-    networks = stats.get("networks", {}) or {}
-    network_rx_bytes = sum(interface.get("rx_bytes", 0) for interface in networks.values())
-    network_tx_bytes = sum(interface.get("tx_bytes", 0) for interface in networks.values())
-
-    return {
-        "id": container.short_id,
-        "name": container.name,
-        "cpu_percent": round(cpu_percent, 2),
-        "memory_usage_bytes": usage,
-        "memory_limit_bytes": limit,
-        "memory_percent": round(memory_percent, 2),
-        "network_rx_bytes": network_rx_bytes,
-        "network_tx_bytes": network_tx_bytes,
-        "network_interfaces": sorted(networks),
-    }
 
 class AnalyzeRequest(BaseModel):
     container_id: str = Field(..., description="Container ID or name")
@@ -860,15 +803,18 @@ def list_containers(all: bool = Query(default=True, description="Include stopped
     client = docker_client()
     try:
         containers = client.containers.list(all=all)
-        return [
-            {
+        result = []
+        for c in containers:
+            _, stable = _identity_for_container(c)
+            result.append({
                 "id": c.short_id,
                 "name": c.name,
                 "image": container_image_name(c),
                 "status": c.status,
-            }
-            for c in containers
-        ]
+                "provider": "docker",
+                "resource_identity": stable.to_dict(),
+            })
+        return result
     finally:
         client.close()
 
@@ -884,11 +830,14 @@ def fleet_snapshot(all: bool = Query(default=True, description="Include stopped 
         errors = {}
         for c in items:
             cid = c.short_id
+            _, stable = _identity_for_container(c)
             containers.append({
                 "id": cid,
                 "name": c.name,
                 "image": container_image_name(c),
                 "status": c.status,
+                "provider": "docker",
+                "resource_identity": stable.to_dict(),
             })
             try:
                 c.reload()
@@ -962,6 +911,11 @@ def container_metric_history(
     baseline_shadow = compute_shadow_baseline(history)
     return {
         "container_id": container_id,
+        "provider": "docker",
+        "resource_identity": build_legacy_docker_identity(
+            container_id=container_id,
+            container_name=history[-1].get("container_name") if history else None,
+        ),
         "window": window,
         "samples": history,
         "summary": summary,

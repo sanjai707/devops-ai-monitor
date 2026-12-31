@@ -1552,6 +1552,15 @@ class IncidentInvestigator:
             collection_errors=evidence.get("collection_errors", []),
             metric_sample_count=metric_count_total,
             poll_interval_seconds=int(os.getenv("MONITOR_POLL_INTERVAL_SECONDS", "10")),
+            provider_capabilities=(
+                "resource_inventory",
+                "resource_lookup",
+                "metrics",
+                "events",
+                "logs",
+                "diagnostics",
+                "followup_evidence",
+            ),
         )
         source_caps = dict(DEFAULT_SOURCE_CAPS)
         log_cap_env = os.getenv("CONTEXT_LOG_CAP")

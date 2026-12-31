@@ -7,6 +7,13 @@ availability and freshness only — it is never causal confidence.
 
 from datetime import datetime, timezone
 
+SOURCE_CAPABILITY_REQUIREMENTS = {
+    "inspection": "diagnostics",
+    "metric": "metrics",
+    "docker_event": "events",
+    "log": "logs",
+}
+
 COVERAGE_SCHEMA_VERSION = "evidence-coverage-v1"
 COVERAGE_NON_CAUSAL_NOTE = (
     "Evidence coverage measures data availability and freshness, not causal confidence."
@@ -23,7 +30,7 @@ CANONICAL_SOURCES = (
 CORE_SOURCES = frozenset({"incident", "inspection", "metric", "docker_event", "log"})
 OPTIONAL_SOURCES = frozenset({"operator_action", "knowledge"})
 COVERAGE_STATES = frozenset(
-    {"collected", "partial", "stale", "unavailable", "not_applicable"}
+    {"collected", "partial", "stale", "unavailable", "not_applicable", "not_supported"}
 )
 _TRUNCATION_KEYWORDS = ("truncat", "byte limit", "line limit", "tail", "omitted", "cap")
 
@@ -113,6 +120,7 @@ def build_evidence_coverage(
     poll_interval_seconds=10,
     reference_time=None,
     max_metric_samples=60,
+    provider_capabilities=None,
 ):
     """Build a deterministic per-source evidence coverage summary.
 
@@ -197,10 +205,25 @@ def build_evidence_coverage(
                 truncated = True
 
         source_error = _error_for_source(source_type, collection_errors)
+        required_capability = SOURCE_CAPABILITY_REQUIREMENTS.get(source_type)
+        capability_set = (
+            set(provider_capabilities)
+            if provider_capabilities is not None
+            else None
+        )
+        unsupported_by_provider = (
+            capability_set is not None
+            and required_capability is not None
+            and required_capability not in capability_set
+        )
         reason = None
 
         if not items:
-            if source_type in OPTIONAL_SOURCES:
+            if unsupported_by_provider:
+                state = "not_supported"
+                freshness_status = "not_supported"
+                reason = f"Provider does not declare the '{required_capability}' capability."
+            elif source_type in OPTIONAL_SOURCES:
                 state = "not_applicable"
                 freshness_status = "not_applicable"
                 reason = "No matching records were supplied or required for this incident."
@@ -209,13 +232,18 @@ def build_evidence_coverage(
                 freshness_status = "unavailable"
                 reason = source_error or f"No {source_type.replace('_', ' ')} evidence was recorded."
         elif not collected_items:
-            state = "unavailable"
-            freshness_status = "unavailable"
-            reason = _extract_reason(
-                failed_items + unavailable_items + incomplete_items,
-                fallback=source_error
-                or f"No {source_type.replace('_', ' ')} evidence could be collected.",
-            )
+            if unsupported_by_provider:
+                state = "not_supported"
+                freshness_status = "not_supported"
+                reason = f"Provider does not declare the '{required_capability}' capability."
+            else:
+                state = "unavailable"
+                freshness_status = "unavailable"
+                reason = _extract_reason(
+                    failed_items + unavailable_items + incomplete_items,
+                    fallback=source_error
+                    or f"No {source_type.replace('_', ' ')} evidence could be collected.",
+                )
         else:
             shortfall = expected_count is not None and collected_count < expected_count
             if truncated or incomplete_items or failed_items or shortfall:
@@ -265,12 +293,16 @@ def build_evidence_coverage(
             "reason": reason,
         })
 
-    applicable_items = [s for s in sources_report if s["state"] != "not_applicable"]
+    applicable_items = [
+        s for s in sources_report
+        if s["state"] not in {"not_applicable", "not_supported"}
+    ]
     collected_sources = sum(1 for s in applicable_items if s["state"] == "collected")
     partial_sources = sum(1 for s in applicable_items if s["state"] == "partial")
     stale_sources = sum(1 for s in applicable_items if s["state"] == "stale")
     unavailable_sources = sum(1 for s in applicable_items if s["state"] == "unavailable")
     not_applicable_sources = sum(1 for s in sources_report if s["state"] == "not_applicable")
+    not_supported_sources = sum(1 for s in sources_report if s["state"] == "not_supported")
     applicable_count = len(applicable_items)
 
     if applicable_count == 0 or (collected_sources + partial_sources + stale_sources) == 0:
@@ -295,6 +327,7 @@ def build_evidence_coverage(
         "stale_sources": stale_sources,
         "unavailable_sources": unavailable_sources,
         "not_applicable_sources": not_applicable_sources,
+        "not_supported_sources": not_supported_sources,
         "coverage_ratio": coverage_ratio,
         "window": {
             "start": window_dict.get("start"),
